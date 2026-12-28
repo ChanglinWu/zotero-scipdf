@@ -47,6 +47,7 @@ async function start({ installed = true, saved = [], legacy = {} } = {}) {
           shared: {
             customResolvers: saved,
             appendCustomResolversInZotero: (values) => appended.push(...values),
+            migrateLegacyResolvers() {},
           },
         },
       },

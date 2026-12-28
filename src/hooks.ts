@@ -36,6 +36,9 @@ async function onStartup() {
     );
   }
 
+  // Upgrade resolvers stored by 8.1.x (selector "#pdf" no longer matches).
+  CustomResolverManager.shared.migrateLegacyResolvers();
+
   await Common.registerPrefs();
 
   await Promise.all(

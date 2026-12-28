@@ -35,7 +35,17 @@ export class Utils {
   }
 
   static async attachRemotePDF(pdfURL: URL, item: Zotero.Item) {
-    const filename = pdfURL.pathname.split("/").pop() || null;
+    // Zotero.Attachments.importFromURL() appends the extension itself, so pass
+    // a base name without ".pdf" (otherwise attachments end up as "paper.pdf.pdf").
+    let filename = pdfURL.pathname.split("/").pop() || null;
+    if (filename) {
+      try {
+        filename = decodeURIComponent(filename);
+      } catch {
+        // keep raw name if percent-decoding fails
+      }
+      filename = filename.replace(/[\\/:*?"<>|]+/g, "_").replace(/\.pdf$/i, "").trim() || null;
+    }
     const importOptions = {
       libraryID: item.libraryID,
       url: pdfURL.href,
@@ -44,7 +54,6 @@ export class Utils {
       fileBaseName: filename,
       contentType: "application/pdf",
       referrer: "",
-      cookieSandbox: null,
     };
     ztoolkit.log(
       `Import Options: ${JSON.stringify(importOptions, null, "\t")}`,

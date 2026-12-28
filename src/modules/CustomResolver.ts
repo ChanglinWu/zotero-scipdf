@@ -19,6 +19,12 @@ export interface CustomResolver {
   },
 }
 
+// Sci-Hub mirrors used to serve `<iframe id="pdf" src="...">`, but most now
+// redirect to Sci-Net style pages with `<div class="pdf"><iframe src="...">`.
+// Zotero's resolver uses doc.querySelector(selector), so a comma-separated
+// selector covers both layouts without a second request.
+export const PDF_SELECTOR = "#pdf[src], div.pdf iframe[src], iframe[src]";
+
 export function isCustomResolverEqual(a: CustomResolver, b: CustomResolver) {
   return a.name === b.name &&
     a.method === b.method &&
@@ -38,7 +44,7 @@ export function sciHubCustomResolver(url: string, automatic = true): CustomResol
     method: "GET",
     url: url.includes('{doi}') ? url : url.endsWith('/') ? `${url}{doi}` : `${url}/{doi}`,
     mode: "html",
-    selector: "#pdf",
+    selector: PDF_SELECTOR,
     attribute: "src",
     automatic: automatic,
   };
@@ -46,13 +52,14 @@ export function sciHubCustomResolver(url: string, automatic = true): CustomResol
 
 export function presetSciHubCustomResolvers(automatic = true): Readonly<Readonly<CustomResolver>[]> {
   const scihubURLs = [
-    'https://sci-hub.se/',
+    'https://sci-net.xyz/',
     'https://sci-hub.st/',
     'https://sci-hub.ru/',
     'https://sci-hub.box/',
     'https://sci-hub.red/',
     'https://sci-hub.ren/',
     'https://sci-hub.ee/',
+    'https://sci-hub.se/',
   ]
   return scihubURLs.map(url => {
     return {
@@ -60,7 +67,7 @@ export function presetSciHubCustomResolvers(automatic = true): Readonly<Readonly
       method: "GET",
       url: `${url}{doi}`,
       mode: "html",
-      selector: "#pdf",
+      selector: PDF_SELECTOR,
       attribute: "src",
       automatic: automatic,
     };

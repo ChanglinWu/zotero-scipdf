@@ -10,10 +10,42 @@ class PDFNotFoundError extends Error {
   }
 }
 
+class BlockedMirrorError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BlockedMirrorError";
+    Object.setPrototypeOf(this, BlockedMirrorError.prototype);
+  }
+}
+
 export class SciHubFetcher {
   private static readonly pdfNotAvailableRegexes = [
     /Please try to search again using DOI/im,
     /статья не найдена в базе/im,
+  ];
+
+  // Current mirrors use `<div class="pdf"><iframe src="...">`, older ones used
+  // `<iframe id="pdf" src="...">`. Try the specific selectors in order so an
+  // unrelated iframe on the page cannot shadow the PDF iframe.
+  private static readonly pdfSelectors = [
+    "#pdf[src]",
+    "#pdf",
+    "div.pdf iframe[src]",
+    ".pdf iframe[src]",
+    "iframe[src]",
+  ];
+
+  private static readonly blockedPageRegexes = [
+    /challenges\.cloudflare\.com\/turnstile/im,
+    /cf-turnstile/im,
+    /Verification\s*[-–]\s*Sci-Hub/im,
+    /Altcha/im,
+    /проверка на робота/im,
+    /DDoS-Guard/im,
+    /Just a moment\.\.\./im,
+    /Attention Required!.*Cloudflare/im,
+    /captcha/im,
+    /Access denied/im,
   ];
 
   static async updateItems(
@@ -43,8 +75,9 @@ export class SciHubFetcher {
       cancelled: false,
       cancelRequest: undefined as (() => void) | undefined,
     };
-    // Do not retry a throttled host again in this batch.
+    // Do not retry a throttled or bot-blocked host again in this batch.
     const throttledHosts = new Set<string>();
+    const blockedHosts = new Set<string>();
     for (const [itemIndex, item] of filtered.entries()) {
       if (state.cancelled) break;
       const scihubUrls = await this.buildSciHubURLs(item);
@@ -72,10 +105,11 @@ export class SciHubFetcher {
       };
       let success = false;
       let allNotFound = true;
+      let lastReason = "";
       try {
         for (const [mirrorIndex, scihubUrl] of scihubUrls.entries()) {
           if (state.cancelled) break;
-          if (throttledHosts.has(scihubUrl.host)) {
+          if (throttledHosts.has(scihubUrl.host) || blockedHosts.has(scihubUrl.host)) {
             allNotFound = false;
             continue;
           }
@@ -99,10 +133,16 @@ export class SciHubFetcher {
           } catch (error) {
             if (state.cancelled) break;
             const status = (error as { status?: number } | null)?.status;
-            if (status === 429 || status === 503)
+            if (status === 429 || status === 503) {
               throttledHosts.add(scihubUrl.host);
+            }
+            if (error instanceof BlockedMirrorError || status === 403) {
+              blockedHosts.add(scihubUrl.host);
+            }
             allNotFound &&= error instanceof PDFNotFoundError;
-            Zotero.debug(`[Sci-PDF] ${scihubUrl.href}: ${String(error)}`);
+            const message = error instanceof Error ? error.message : String(error);
+            lastReason = `${scihubUrl.host}: ${message}`;
+            Zotero.debug(`[Sci-PDF] ${scihubUrl.href}: ${message}`);
           } finally {
             state.cancelRequest = undefined;
           }
@@ -115,17 +155,21 @@ export class SciHubFetcher {
         Utils.showPopWin(getString("popwin-cancelled"), item.getDisplayTitle());
         break;
       }
+      const title = getString(
+        success
+          ? "popwin-fetchsuccess"
+          : allNotFound
+            ? "popwin-pdfnotavaliable"
+            : "popwin-fetchfailed",
+      );
+      const message = success || !lastReason
+        ? item.getDisplayTitle()
+        : `${item.getDisplayTitle()}\n${lastReason}`;
       Utils.showPopWin(
-        getString(
-          success
-            ? "popwin-fetchsuccess"
-            : allNotFound
-              ? "popwin-pdfnotavaliable"
-              : "popwin-fetchfailed",
-        ),
-        item.getDisplayTitle(),
+        title,
+        message,
         success ? "success" : "fail",
-        5000,
+        success ? 5000 : 8000,
       );
     }
   }
@@ -149,12 +193,27 @@ export class SciHubFetcher {
   private static get baseSciHubURLs(): string[] {
     const resolvers = CustomResolverManager.shared.customResolvers;
     if (resolvers.length <= 0) {
-      return ["https://sci-hub.se/"];
+      return ["https://sci-net.xyz/"];
     }
     return resolvers.map((r) => {
-      // resolver.url is like "https://sci-hub.se/{doi}", extract the base
+      // resolver.url is like "https://sci-net.xyz/{doi}", extract the base
       return r.url.replace(/\{doi\}.*$/, "");
     });
+  }
+
+  private static getRawPDFUrl(doc?: Document | null): string | null {
+    if (!doc) return null;
+    for (const selector of this.pdfSelectors) {
+      try {
+        const elem = doc.querySelector(selector) as HTMLElement | null;
+        if (typeof elem?.getAttribute !== "function") continue;
+        const value = elem.getAttribute("src");
+        if (value && value.trim()) return value.trim();
+      } catch {
+        // ignore unsupported selectors
+      }
+    }
+    return null;
   }
 
   private static async fetchPDF(
@@ -179,28 +238,40 @@ export class SciHubFetcher {
     });
     state.cancelRequest = undefined;
     if (state.cancelled) return;
+    if (xhr.status === 403) {
+      throw Object.assign(
+        new BlockedMirrorError("HTTP 403 Forbidden (反爬或代理出口被封)"),
+        { status: 403 },
+      );
+    }
     if (xhr.status !== 200) {
       throw Object.assign(new Error(`HTTP ${xhr.status} ${xhr.statusText}`), {
         status: xhr.status,
       });
     }
-    const rawPDFUrl = xhr.responseXML
-      ?.querySelector("#pdf")
-      ?.getAttribute("src");
+    const rawPDFUrl = this.getRawPDFUrl(xhr.responseXML);
     const body = xhr.responseXML?.querySelector("body");
+    const html = String(
+      (body as HTMLElement | null)?.innerHTML
+        || (xhr.responseXML as unknown as HTMLElement | null)?.innerHTML
+        || "",
+    );
 
-    if (xhr.status === 200 && rawPDFUrl) {
+    if (rawPDFUrl) {
       // new URL() handles absolute, protocol-relative, root-relative,
       // and relative paths correctly using scihubUrl as the base.
       const pdfUrl = new URL(rawPDFUrl, scihubUrl.href);
       pdfUrl.protocol = "https:";
       await Utils.attachRemotePDF(pdfUrl, item);
-    } else if (xhr.status === 200 && this.pdfNotAvailable(body)) {
+    } else if (this.blockedPageRegexes.some((regex) => regex.test(html))) {
+      ztoolkit.log(`scihub: human verification required at "${scihubUrl}"`);
+      throw new BlockedMirrorError("触发人机验证，请在浏览器中打开该镜像完成验证");
+    } else if (this.pdfNotAvailable(body)) {
       ztoolkit.log(`scihub: PDF is not available at the moment "${scihubUrl}"`);
       throw new PDFNotFoundError(`PDF is not available: ${scihubUrl}`);
     } else {
       ztoolkit.log(`scihub: failed to fetch PDF from "${scihubUrl}"`);
-      throw new Error(xhr.statusText);
+      throw new Error(xhr.statusText || "页面未包含 PDF 链接");
     }
   }
 

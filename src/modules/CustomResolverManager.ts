@@ -1,6 +1,11 @@
 import { LargePrefHelper } from "zotero-plugin-toolkit";
 import { config } from "../../package.json";
-import { CustomResolver, isCustomResolverEqual } from "./CustomResolver";
+import {
+  CustomResolver,
+  PDF_SELECTOR,
+  isCustomResolverEqual,
+  sciHubCustomResolver,
+} from "./CustomResolver";
 
 export class CustomResolverManager {
   private static _shared?: CustomResolverManager;
@@ -47,10 +52,54 @@ export class CustomResolverManager {
   }
 
 
+  // Upgrade resolvers saved by older versions (selector "#pdf" no longer
+  // matches current Sci-Hub / Sci-Net pages). Runs once per installation.
+  migrateLegacyResolvers() {
+    const versionKey = `${config.prefsPrefix}.resolverSchemaVersion`;
+    if (Number(Zotero.Prefs.get(versionKey, true) || 0) >= 2) return;
+    try {
+      const upgrade = (list: CustomResolver[]): CustomResolver[] => {
+        const seen = new Set<string>();
+        const out: CustomResolver[] = [];
+        for (const r of list) {
+          if (!r || typeof r.url !== 'string' || !r.url.includes('{doi}')) continue;
+          const updated: CustomResolver = { ...r };
+          if (updated.mode === 'html' && (!updated.selector || updated.selector === '#pdf')) {
+            updated.selector = PDF_SELECTOR;
+            updated.attribute = 'src';
+          }
+          const key = `${updated.method}|${updated.url}|${updated.selector}|${updated.automatic}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(updated);
+        }
+        return out;
+      };
+
+      const automatic = upgrade(this.customResolversInZotero).find(r => r.automatic !== false)?.automatic ?? true;
+      const sciNet = sciHubCustomResolver('https://sci-net.xyz/{doi}', automatic);
+
+      let zoteroList = upgrade(this.customResolversInZotero);
+      if (!zoteroList.some(r => r.url.startsWith('https://sci-net.xyz/'))) {
+        zoteroList = [sciNet, ...zoteroList];
+      }
+      this.customResolversInZotero = zoteroList;
+
+      let ownList = upgrade(this.customResolvers);
+      if (!ownList.some(r => r.url.startsWith('https://sci-net.xyz/'))) {
+        ownList = [sciNet, ...ownList];
+      }
+      this.customResolvers = ownList;
+
+      Zotero.Prefs.set(versionKey, 2, true);
+      Zotero.debug('[Sci-PDF] migrated legacy resolvers to selector ' + PDF_SELECTOR);
+    } catch (e) {
+      Zotero.logError(e as Error);
+    }
+  }
+
   private init() {
     this.customResolvers = this.customResolvers.filter(value => this.customResolversInZotero.findIndex(e => isCustomResolverEqual(e, value)));
   }
-
-
 
 }

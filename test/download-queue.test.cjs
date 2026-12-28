@@ -65,12 +65,20 @@ function harness(request) {
     showPopWin: (title, text, type, closeTime) => {
       const w = {
         title,
+        lineText: text,
         closeTime,
         closed: false,
         updates: [],
         addDescription() {},
         changeLine(line) {
           this.updates.push(line);
+        },
+        createLine(line) {
+          this.lineText = line.text;
+          return this;
+        },
+        show() {
+          return this;
         },
       };
       w.win = {
@@ -207,4 +215,35 @@ test("all mirrors explicitly missing the PDF produce the not-found result", asyn
   await h.run([item()]);
   assert.equal(h.calls.length, 2);
   assert.equal(h.windows.at(-1).title, "popwin-pdfnotavaliable");
+});
+test("Sci-Net layout with div.pdf iframe[src] downloads the relative PDF URL", async () => {
+  const h = harness(() => ({
+    status: 200,
+    statusText: "OK",
+    responseXML: {
+      querySelector: (selector) =>
+        selector === "div.pdf iframe[src]"
+          ? { getAttribute: () => "/storage/2024/test.pdf" }
+          : null,
+    },
+  }));
+  await h.run([item()]);
+  assert.equal(h.windows.at(-1).title, "popwin-fetchsuccess");
+  assert.equal(h.imports.length, 1);
+  assert.ok(h.imports[0].endsWith("/storage/2024/test.pdf"));
+});
+test("Cloudflare Turnstile 200 page is reported as blocked instead of Unknown Error", async () => {
+  const h = harness(() => ({
+    status: 200,
+    statusText: "OK",
+    responseXML: {
+      querySelector: (selector) =>
+        selector === "body"
+          ? { innerHTML: '<div class="cf-turnstile">Verification - Sci-Hub</div>' }
+          : null,
+    },
+  }));
+  await h.run([item()]);
+  assert.equal(h.windows.at(-1).title, "popwin-fetchfailed");
+  assert.match(h.windows.at(-1).lineText || "", /人机验证/);
 });

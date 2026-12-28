@@ -1,0 +1,74 @@
+"""Assemble the Sci-PDF XPI from the scaffold build directory.
+
+Usage (from this directory):
+  1) ./node_modules/@esbuild/win32-x64/esbuild.exe src/index.ts --bundle \
+       --target=firefox115 --format=iife --platform=browser \
+       --define:__env__='"production"' \
+       --outfile=.scaffold/scipdf.bundle.js
+  2) python build-xpi.py
+"""
+import datetime
+import json
+import os
+import re
+import shutil
+import zipfile
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(ROOT, "addon")
+OUT = os.path.join(ROOT, ".scaffold", "build", "addon")
+BUNDLE = os.path.join(ROOT, ".scaffold", "scipdf.bundle.js")
+DEST = os.path.join(ROOT, "..", "sci-pdf-8.1.3-patched.xpi")
+
+pkg = json.load(open(os.path.join(ROOT, "package.json"), encoding="utf-8"))
+cfg = pkg["config"]
+values = {
+    "__addonName__": cfg["addonName"],
+    "__buildVersion__": pkg["version"],
+    "__description__": pkg["description"],
+    "__homepage__": pkg["homepage"],
+    "__author__": pkg["author"],
+    "__addonID__": cfg["addonID"],
+    "__addonRef__": cfg["addonRef"],
+    "__addonInstance__": cfg["addonInstance"],
+    "__updateURL__": "https://github.com/syt2/zotero-scipdf/releases/download/release/update.json",
+    "__buildTime__": datetime.datetime.now().isoformat(timespec="seconds"),
+}
+
+if os.path.exists(OUT):
+    shutil.rmtree(OUT)
+if not os.path.isfile(BUNDLE):
+    raise SystemExit("Missing bundled script: " + BUNDLE)
+os.makedirs(os.path.join(OUT, "content", "scripts"), exist_ok=True)
+shutil.copy2(BUNDLE, os.path.join(OUT, "content", "scripts", "scipdf.js"))
+
+for base, _dirs, files in os.walk(SRC):
+    rel = os.path.relpath(base, SRC)
+    dst_dir = os.path.join(OUT, rel)
+    os.makedirs(dst_dir, exist_ok=True)
+    for name in files:
+        src_path = os.path.join(base, name)
+        if name in ("addon.ftl", "preferences.ftl"):
+            name = cfg["addonRef"] + "-" + name
+        dst_path = os.path.join(dst_dir, name)
+        if name.endswith((".js", ".json", ".xhtml", ".ftl", ".css", ".svg")):
+            text = open(src_path, encoding="utf-8").read()
+            for key, val in values.items():
+                text = text.replace(key, val)
+            if name.endswith(".ftl"):
+                text = re.sub(
+                    r"(?m)^([A-Za-z0-9_-]+)(\s*=)",
+                    cfg["addonRef"] + r"-\1\2",
+                    text,
+                )
+            open(dst_path, "w", encoding="utf-8", newline="\n").write(text)
+        else:
+            shutil.copy2(src_path, dst_path)
+
+with zipfile.ZipFile(DEST, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for base, _dirs, files in os.walk(OUT):
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            z.write(path, os.path.relpath(path, OUT).replace("\\", "/"))
+
+print("Wrote", os.path.abspath(DEST), os.path.getsize(DEST), "bytes")
