@@ -1,5 +1,6 @@
 import { config } from "../../package.json";
-import { sciHubCustomResolver } from "./CustomResolver";
+import { getString } from "../utils/locale";
+import { isValidResolverURL, sciHubCustomResolver } from "./CustomResolver";
 import { CustomResolverManager } from "./CustomResolverManager";
 
 export async function registerPrefsScripts(_window: Window) {
@@ -19,16 +20,13 @@ export async function registerPrefsScripts(_window: Window) {
   autoDownloadCheckbox.checked = resolver.length > 0 && resolver[0].automatic !== false;
   urlInput.value = resolver.map((e) => e.url).join(';');
 
-  const validURL = (url?: string) => {
-    return url && url.length > 0;
-  };
   const updateResolver = () => {
+    const urls = urlInput.value.split(/[;,，；、\s]+/).filter(Boolean);
     CustomResolverManager.shared.removeAllCustomResolversInZotero();
-    const urls = urlInput.value.split(/\s*[;,，；、\s]\s*/);
     const setedURLs: string[] = [];
     for (const url of new Set(urls)) {
-      if (validURL(url.trim())) {
-        const resolver = sciHubCustomResolver(url.trim(), autoDownloadCheckbox.checked);
+      const resolver = sciHubCustomResolver(url, autoDownloadCheckbox.checked);
+      if (isValidResolverURL(resolver.url)) {
         CustomResolverManager.shared.appendCustomResolversInZotero([resolver]);
         setedURLs.push(resolver.url);
       } else {
@@ -36,7 +34,7 @@ export async function registerPrefsScripts(_window: Window) {
           closeOnClick: true,
           closeTime: 3000,
         }).createLine({
-          text: `URL Error`,
+          text: getString("popwin-invalidurl", { args: { url } }),
           type: 'fail',
           progress: 0
         }).show();

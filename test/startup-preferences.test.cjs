@@ -51,6 +51,7 @@ async function start({ installed = true, saved = [], legacy = {} } = {}) {
           },
         },
       },
+      "./modules/SciHubFetcher": {},
       "./modules/Common": { Common: { async registerPrefs() {} } },
     },
     {

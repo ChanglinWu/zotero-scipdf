@@ -1,7 +1,7 @@
 """Assemble the Sci-PDF XPI from the scaffold build directory.
 
 Usage (from this directory):
-  1) ./node_modules/@esbuild/win32-x64/esbuild.exe src/index.ts --bundle \
+  1) npx esbuild src/index.ts --bundle \
        --target=firefox115 --format=iife --platform=browser \
        --define:__env__='"production"' \
        --outfile=.scaffold/scipdf.bundle.js
@@ -18,9 +18,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "addon")
 OUT = os.path.join(ROOT, ".scaffold", "build", "addon")
 BUNDLE = os.path.join(ROOT, ".scaffold", "scipdf.bundle.js")
-DEST = os.path.join(ROOT, "..", "sci-pdf-8.1.3-patched.xpi")
-
 pkg = json.load(open(os.path.join(ROOT, "package.json"), encoding="utf-8"))
+DEST = os.path.join(ROOT, "builds", f"sci-pdf-{pkg['version']}-patched.xpi")
 cfg = pkg["config"]
 values = {
     "__addonName__": cfg["addonName"],
@@ -61,10 +60,18 @@ for base, _dirs, files in os.walk(SRC):
                     cfg["addonRef"] + r"-\1\2",
                     text,
                 )
+            if name.endswith(".xhtml"):
+                # The same prefix as the message ids in the .ftl files.
+                text = re.sub(
+                    r'(data-l10n-id=")',
+                    r"\1" + cfg["addonRef"] + "-",
+                    text,
+                )
             open(dst_path, "w", encoding="utf-8", newline="\n").write(text)
         else:
             shutil.copy2(src_path, dst_path)
 
+os.makedirs(os.path.dirname(DEST), exist_ok=True)
 with zipfile.ZipFile(DEST, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for base, _dirs, files in os.walk(OUT):
         for name in sorted(files):

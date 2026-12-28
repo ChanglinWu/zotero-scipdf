@@ -19,7 +19,8 @@ export class Common {
   static registerRightClickMenuItem() {
     const menuIcon = `chrome://${config.addonRef}/content/icons/sci-hub-logo.svg`;
     if (Zotero.MenuManager) {
-      if (addon.data.registeredMenuIDs.includes(this.itemMenuID)) {
+      // registerMenu() returns a namespaced ID, so compare by count.
+      if (addon.data.registeredMenuIDs.length) {
         return;
       }
       const registeredMenuID = Zotero.MenuManager.registerMenu({
@@ -45,7 +46,7 @@ export class Common {
               const items =
                 context.items ??
                 Zotero.getActiveZoteroPane().getSelectedItems();
-              SciHubFetcher.updateItems(items, false);
+              SciHubFetcher.updateItems(items).catch((e) => Zotero.logError(e));
             },
           },
         ],
@@ -66,7 +67,9 @@ export class Common {
       },
       commandListener: () => {
         const zoteroPane = Zotero.getActiveZoteroPane();
-        SciHubFetcher.updateItems(zoteroPane.getSelectedItems(), false);
+        SciHubFetcher.updateItems(zoteroPane.getSelectedItems()).catch((e) =>
+          Zotero.logError(e),
+        );
       },
       icon: menuIcon,
     });

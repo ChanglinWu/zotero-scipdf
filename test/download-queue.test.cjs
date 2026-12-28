@@ -18,10 +18,13 @@ function load(path, imports = {}, globals = {}) {
   return exports;
 }
 const identifiers = load("../src/utils/identifierPatterns.ts");
-const { Utils } = load("../src/utils/utils.ts", {
+const { Utils, AttachmentSaveError } = load("../src/utils/utils.ts", {
   "./identifierPatterns": identifiers,
 });
+let nextID = 1;
 const item = (doi = "10.1038/s41567-025-02822-y") => ({
+  id: nextID++,
+  libraryID: 1,
   isRegularItem: () => true,
   getDisplayTitle: () => "Test article",
   getField: (field) => (field === "DOI" ? doi : "10.1016/j.scib.2023.01.001"),
@@ -54,14 +57,18 @@ test("missing DOI still falls back to URL and preserves complete letter suffixes
   entry.getField = (field) => (field === "url" ? `https://doi.org/${doi}` : "");
   assert.deepEqual(Array.from(await Utils.extractDOIs(entry)), [doi]);
 });
-function harness(request) {
+const resolver = load("../src/modules/CustomResolver.ts");
+function harness(request, { urls, attach, library } = {}) {
   const windows = [],
     calls = [],
     imports = [];
   const ui = {
     ...Utils,
     extractDOIs: Utils.extractDOIs,
-    attachRemotePDF: async (url) => imports.push(url.href),
+    attachRemotePDF: async (url, it, state) => {
+      imports.push(url.href);
+      return attach ? attach(state) : true;
+    },
     showPopWin: (title, text, type, closeTime) => {
       const w = {
         title,
@@ -97,14 +104,15 @@ function harness(request) {
         getString: (key, options) =>
           options ? JSON.stringify(options.args) : key,
       },
-      "../utils/utils": { Utils: ui },
+      "../../package.json": { config: { addonName: "Sci-PDF" } },
+      "../utils/utils": { Utils: ui, AttachmentSaveError },
+      "./CustomResolver": resolver,
       "./CustomResolverManager": {
         CustomResolverManager: {
           shared: {
-            customResolvers: [
-              { url: "https://a.example/{doi}" },
-              { url: "https://b.example/{doi}" },
-            ],
+            customResolvers: (
+              urls ?? ["https://a.example/{doi}", "https://b.example/{doi}"]
+            ).map((url) => ({ url })),
           },
         },
       },
@@ -112,6 +120,9 @@ function harness(request) {
     {
       Zotero: {
         debug() {},
+        Libraries: {
+          get: () => library ?? { editable: true, filesEditable: true },
+        },
         HTTP: {
           request: async (method, url, options) => {
             calls.push({ url, options });
@@ -123,7 +134,8 @@ function harness(request) {
     },
   );
   return {
-    run: (items) => SciHubFetcher.updateItems(items, false),
+    run: (items, skip = false) => SciHubFetcher.updateItems(items, skip),
+    fetcher: SciHubFetcher,
     windows,
     calls,
     imports,
@@ -245,5 +257,149 @@ test("Cloudflare Turnstile 200 page is reported as blocked instead of Unknown Er
   }));
   await h.run([item()]);
   assert.equal(h.windows.at(-1).title, "popwin-fetchfailed");
-  assert.match(h.windows.at(-1).lineText || "", /人机验证/);
+  assert.match(h.windows.at(-1).lineText || "", /popwin-verification/);
+});
+
+test("DOI forms: SICI, punctuation, brackets, encoded and publisher URLs", () => {
+  const sici = "10.1002/(SICI)1097-4636(199823)43:4<313::AID-JBM1>3.0.CO;2-X";
+  for (const [text, doi] of [
+    [sici, sici],
+    [`https://doi.org/${encodeURIComponent(sici)}`, sici],
+    ["see 10.1000/abc, and", "10.1000/abc"],
+    ["(10.1000/abc).", "10.1000/abc"],
+    ["10.1016/0022(94)90001-9", "10.1016/0022(94)90001-9"],
+    ["https://x.org/doi/10.1002/adma.1/epdf", "10.1002/adma.1"],
+    ["https://x.org/doi/pdf/10.1021/a.0c1.pdf?x=1", "10.1021/a.0c1"],
+    ["https://x.org/a?id=10.1371/j.p.1&type=printable", "10.1371/j.p.1"],
+    ["https://x.org/10.1038%2Fnature12345", "10.1038/nature12345"],
+  ]) {
+    assert.deepEqual(Array.from(identifiers.matchDOIs(text)), [doi], text);
+  }
+});
+test("DOIs of other papers in title, Extra or attachments are not used", async () => {
+  const entry = item("");
+  const fields = { title: "On 10.1000/a", extra: "Comment on: 10.1000/b" };
+  entry.getField = (f) => fields[f] || "";
+  entry.getBestAttachments = async () => [
+    { getField: () => "https://doi.org/10.1000/c" },
+  ];
+  assert.equal((await Utils.extractDOIs(entry)).length, 0);
+  fields.extra += "\nDOI: 10.1000/own";
+  assert.deepEqual(Array.from(await Utils.extractDOIs(entry)), ["10.1000/own"]);
+});
+test("items with a PDF are skipped and overlapping runs do not duplicate", async () => {
+  const h = harness(() => page(200, true));
+  const has = item();
+  has.getBestAttachments = async () => [{ isPDFAttachment: () => true }];
+  await h.run([has], true);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.windows.length, 1);
+  const one = item();
+  await Promise.all([h.run([one], true), h.run([one], true)]);
+  assert.equal(h.imports.length, 1);
+  await h.run([one], false);
+  assert.equal(h.imports.length, 2);
+});
+test("read-only libraries and an empty URL list make no request", async () => {
+  const ro = harness(() => page(200, true), {
+    library: { editable: true, filesEditable: false },
+  });
+  await ro.run([item()]);
+  const none = harness(() => page(200, true), { urls: ["a.example/{doi}"] });
+  await none.run([item()]);
+  assert.equal(ro.calls.length + none.calls.length, 0);
+  assert.equal(none.windows.at(-1).lineText, "popwin-nomirror");
+});
+test("the whole URL template is used and special characters are encoded", async () => {
+  const h = harness(() => page(200, true), {
+    urls: ["https://a.example/?q={doi}&x=1"],
+  });
+  await h.run([item("10.1000/a#b")]);
+  assert.equal(h.calls[0].url, "https://a.example/?q=10.1000/a%23b&x=1");
+});
+test("a save error stops the item; a file-server error does not block the site", async () => {
+  const save = harness(() => page(200, true), {
+    attach: () => {
+      throw new AttachmentSaveError("disk full");
+    },
+  });
+  await save.run([item()]);
+  assert.equal(save.imports.length, 1);
+  assert.match(save.windows.at(-1).lineText, /disk full/);
+  const server = harness(() => page(200, true), {
+    attach: () => {
+      throw Object.assign(new Error("HTTP 403"), { status: 403 });
+    },
+  });
+  await server.run([item(), item()]);
+  assert.equal(server.calls.length, 4);
+});
+test("shutdown stops the batch; an attached PDF is reported as success", async () => {
+  const h = harness(() => page(200, true), {
+    attach: () => {
+      h.fetcher.cancelAll();
+      return true;
+    },
+  });
+  await h.run([item(), item()]);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.windows.at(-1).title, "popwin-fetchsuccess");
+});
+test("verification page with an iframe is blocked, not imported", async () => {
+  const h = harness(() => ({
+    status: 200,
+    responseXML: {
+      querySelector: (s) =>
+        s === "body"
+          ? { innerHTML: '<div class="cf-turnstile"><iframe src="x">' }
+          : s === "iframe[src]"
+            ? { getAttribute: () => "https://c.example/x" }
+            : null,
+    },
+  }));
+  await h.run([item()]);
+  assert.equal(h.imports.length, 0);
+});
+test("download: bounded retries, Zotero file name, nothing left after cancel", async () => {
+  for (const cancel of [false, true]) {
+    const state = { cancelled: false };
+    let options, created, removed = false;
+    const directory = {
+      path: "/tmp-x",
+      clone: () => ({
+        path: "/tmp-x",
+        append(name) {
+          this.path += `/${name}`;
+        },
+      }),
+      exists: () => !created,
+      remove: () => (removed = true),
+    };
+    const { Utils: U } = load(
+      "../src/utils/utils.ts",
+      { "./identifierPatterns": identifiers },
+      {
+        Zotero: {
+          Attachments: {
+            getFileBaseNameFromItem: () => "Wu - 2026 - Title",
+            createTemporaryStorageDirectory: async () => directory,
+            downloadFile: async (url, path, o) => {
+              options = { path, ...o };
+              state.cancelled = cancel;
+            },
+            createURLAttachmentFromTemporaryStorageDirectory: async (o) =>
+              (created = o),
+          },
+        },
+      },
+    );
+    const url = new URL("https://x.org/1.pdf");
+    assert.equal(await U.attachRemotePDF(url, item(), state), !cancel);
+    assert.equal(options.errorDelayMax, 0);
+    assert.equal(options.noRetryOnThrottle, true);
+    assert.equal(options.enforceFileType, true);
+    assert.equal(options.path, "/tmp-x/Wu - 2026 - Title.pdf");
+    assert.equal(created?.filename, cancel ? undefined : "Wu - 2026 - Title.pdf");
+    assert.equal(removed, cancel);
+  }
 });

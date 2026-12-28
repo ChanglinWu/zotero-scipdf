@@ -1,0 +1,177 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync, readdirSync } = require("node:fs");
+const { runInNewContext } = require("node:vm");
+const ts = require("typescript");
+
+const root = `${__dirname}/..`;
+const KEY = "extensions.zotero.findPDFs.resolvers";
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+function load(file, imports = {}, globals = {}) {
+  const exports = {};
+  const { outputText } = ts.transpileModule(
+    readFileSync(`${root}/src/modules/${file}.ts`, "utf8"),
+    {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    },
+  );
+  runInNewContext(outputText, {
+    exports,
+    require: (id) => imports[id],
+    URL,
+    ...globals,
+  });
+  return exports;
+}
+const resolver = load("CustomResolver");
+const pkg = { config: { prefsPrefix: "p", addonRef: "scipdf", addonName: "S" } };
+
+function manager(zotero, own) {
+  const prefs = { [KEY]: zotero };
+  const store = { resolvers: own };
+  const { CustomResolverManager } = load(
+    "CustomResolverManager",
+    {
+      "zotero-plugin-toolkit": {
+        LargePrefHelper: class {
+          getValue(key) {
+            return store[key];
+          }
+          setValue(key, value) {
+            store[key] = value;
+          }
+        },
+      },
+      "../../package.json": pkg,
+      "./CustomResolver": resolver,
+    },
+    {
+      Zotero: {
+        Prefs: {
+          get: (key) => prefs[key],
+          set: (key, value) => (prefs[key] = value),
+        },
+        debug() {},
+        logError() {},
+      },
+    },
+  );
+  return {
+    shared: CustomResolverManager.shared,
+    zotero: () => JSON.parse(prefs[KEY]),
+    own: () => plain(store.resolvers),
+  };
+}
+const legacy = (automatic) => ({
+  ...resolver.sciHubCustomResolver("https://a.example", automatic),
+  selector: "#pdf",
+});
+const foreign = {
+  name: "Library",
+  method: "GET",
+  url: "https://lib.example/{doi}",
+  mode: "html",
+  selector: "#pdf",
+  attribute: "href",
+  automatic: true,
+};
+
+test("migration keeps automatic download as it was and leaves foreign resolvers alone", () => {
+  for (const automatic of [false, true]) {
+    const old = legacy(automatic);
+    const m = manager(JSON.stringify([foreign, old]), [old]);
+    m.shared.migrateLegacyResolvers();
+    assert.deepEqual(m.zotero()[0], foreign);
+    assert.equal(m.own().length, 2);
+    assert.ok(m.own().every((r) => r.automatic === automatic));
+    assert.ok(m.own().every((r) => r.selector === resolver.PDF_SELECTOR));
+    assert.deepEqual(m.zotero().slice(1), m.own());
+  }
+});
+test("migration adds nothing for a user who removed all URLs", () => {
+  const m = manager("[]", []);
+  m.shared.migrateLegacyResolvers();
+  assert.deepEqual(m.zotero(), []);
+});
+test("detaching removes only own resolvers from Zotero and remembers them", () => {
+  const own = resolver.sciHubCustomResolver("https://a.example");
+  const m = manager(JSON.stringify([foreign, own]), [own]);
+  m.shared.detachFromZotero();
+  assert.deepEqual(m.zotero(), [foreign]);
+  assert.equal(m.own().length, 1);
+  m.shared.appendCustomResolversInZotero(m.shared.customResolvers);
+  assert.equal(m.zotero().length, 2);
+});
+test("empty or malformed Zotero preference does not throw", () => {
+  for (const value of ["", "{bad", "null", undefined]) {
+    const m = manager(value, []);
+    m.shared.appendCustomResolversInZotero([foreign]);
+    assert.deepEqual(m.zotero(), [foreign]);
+  }
+});
+test("settings pane: separators are fine, a URL without scheme is refused", async () => {
+  const saved = resolver.sciHubCustomResolver("https://old.example");
+  const m = manager(JSON.stringify([saved]), [saved]);
+  const listeners = {};
+  let errors = 0;
+  const { registerPrefsScripts } = load(
+    "preferenceScript",
+    {
+      "../../package.json": pkg,
+      "../utils/locale": { getString: (key) => key },
+      "./CustomResolver": resolver,
+      "./CustomResolverManager": {
+        CustomResolverManager: { shared: m.shared },
+      },
+    },
+    {
+      addon: { data: {} },
+      ztoolkit: {
+        ProgressWindow: class {
+          createLine() {
+            return this;
+          }
+          show() {
+            errors++;
+          }
+        },
+      },
+    },
+  );
+  const element = (name) => ({
+    checked: true,
+    value: "",
+    addEventListener: (_type, fn) => (listeners[name] = fn),
+  });
+  const box = element("box");
+  const input = element("input");
+  await registerPrefsScripts({
+    document: { querySelector: (s) => (s.includes("auto") ? box : input) },
+  });
+  input.value = "https://a.example/; https://b.example;";
+  listeners.input();
+  assert.equal(errors, 0);
+  assert.equal(m.own().length, 2);
+  input.value = "b.example";
+  listeners.input();
+  assert.equal(errors, 1);
+  input.value = "";
+  listeners.input();
+  assert.equal(errors, 1);
+  assert.deepEqual(m.zotero(), []);
+});
+test("every message used exists in every language", () => {
+  const source = ["Common", "SciHubFetcher", "preferenceScript"]
+    .map((f) => readFileSync(`${root}/src/modules/${f}.ts`, "utf8"))
+    .join("");
+  const used = new Set(source.match(/(?<=")(?:popwin|menuitem|prefs)-[a-z]+(?=")/g));
+  assert.ok(used.size > 10);
+  for (const lang of readdirSync(`${root}/addon/locale`)) {
+    const ftl = readFileSync(`${root}/addon/locale/${lang}/addon.ftl`, "utf8");
+    for (const id of used) assert.match(ftl, new RegExp(`^${id}\\s*=`, "m"), lang);
+  }
+});

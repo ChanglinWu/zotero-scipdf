@@ -1,64 +1,74 @@
 import { matchDOIs } from "./identifierPatterns";
 
+// The PDF was downloaded but could not be saved: another mirror will not help.
+export class AttachmentSaveError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AttachmentSaveError";
+    Object.setPrototypeOf(this, AttachmentSaveError.prototype);
+  }
+}
+
 export class Utils {
+  // Only identifiers that name this item itself. DOIs in the title, in free text
+  // of Extra or in attachments may belong to other papers.
   static async extractDOIs(item: Zotero.Item): Promise<string[]> {
-    // A valid explicit DOI takes precedence over references in title/extra.
-    const explicitDOI = item.getField("DOI");
-    if (typeof explicitDOI === "string") {
-      const matches = matchDOIs(explicitDOI.trim());
-      if (matches.length) return matches;
+    const field = (name: "DOI" | "extra" | "url") =>
+      String(item.getField(name) || "");
+    const extraDOI = /^\s*DOI\s*:\s*(.+)$/im.exec(field("extra"))?.[1] ?? "";
+    for (const text of [field("DOI"), extraDOI, field("url")]) {
+      const matches = matchDOIs(text);
+      if (matches.length) return matches.slice(0, 1);
     }
-    const dois: string[] = [];
-
-    const extract = (text: string) => {
-      for (const doi of matchDOIs(text)) {
-        if (!dois.some((value) => value.toLowerCase() === doi.toLowerCase())) {
-          dois.push(doi);
-        }
-      }
-    };
-
-    const extractFromItem = (it: Zotero.Item) => {
-      for (const field of ["DOI", "url", "title", "extra"] as const) {
-        const value = it.getField(field);
-        if (value && typeof value === "string") {
-          extract(value);
-        }
-      }
-    };
-
-    extractFromItem(item);
-    for (const attachment of await item.getBestAttachments()) {
-      extractFromItem(attachment);
-    }
-    return dois;
+    return [];
   }
 
-  static async attachRemotePDF(pdfURL: URL, item: Zotero.Item) {
-    // Zotero.Attachments.importFromURL() appends the extension itself, so pass
-    // a base name without ".pdf" (otherwise attachments end up as "paper.pdf.pdf").
-    let filename = pdfURL.pathname.split("/").pop() || null;
-    if (filename) {
+  // Returns whether the PDF was attached (false: cancelled during the download).
+  static async attachRemotePDF(
+    pdfURL: URL,
+    item: Zotero.Item,
+    state: { cancelled: boolean },
+  ): Promise<boolean> {
+    const title = item.getField("title") as string;
+    // zotero-types still has the old signature (item, formatString).
+    const baseName = Zotero.Attachments.getFileBaseNameFromItem(item, {
+      attachmentTitle: title,
+    } as unknown as string);
+    const filename = `${baseName || "document"}.pdf`;
+    const directory = await Zotero.Attachments.createTemporaryStorageDirectory();
+    try {
+      const file = directory.clone();
+      file.append(filename);
+      // importFromURL() would keep retrying a failing server for up to an hour.
+      await Zotero.Attachments.downloadFile(pdfURL.href, file.path, {
+        enforceFileType: true,
+        shouldDisplayCaptcha: true,
+        errorDelayMax: 0,
+        noRetryOnThrottle: true,
+      } as Parameters<typeof Zotero.Attachments.downloadFile>[2]);
+      if (state.cancelled) return false;
       try {
-        filename = decodeURIComponent(filename);
-      } catch {
-        // keep raw name if percent-decoding fails
+        await Zotero.Attachments.createURLAttachmentFromTemporaryStorageDirectory(
+          {
+            directory: directory.path,
+            libraryID: item.libraryID,
+            parentItemID: item.id,
+            title,
+            filename,
+            url: pdfURL.href,
+            contentType: "application/pdf",
+          },
+        );
+        return true;
+      } catch (error) {
+        throw new AttachmentSaveError(
+          (error as Error | null)?.message || String(error),
+        );
       }
-      filename = filename.replace(/[\\/:*?"<>|]+/g, "_").replace(/\.pdf$/i, "").trim() || null;
+    } finally {
+      // Gone already when the attachment was created: Zotero moves the folder.
+      if (directory.exists()) directory.remove(true);
     }
-    const importOptions = {
-      libraryID: item.libraryID,
-      url: pdfURL.href,
-      parentItemID: item.id,
-      title: item.getField("title"),
-      fileBaseName: filename,
-      contentType: "application/pdf",
-      referrer: "",
-    };
-    ztoolkit.log(
-      `Import Options: ${JSON.stringify(importOptions, null, "\t")}`,
-    );
-    await Zotero.Attachments.importFromURL(importOptions);
   }
 
   static showPopWin(

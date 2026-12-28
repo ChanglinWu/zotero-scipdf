@@ -5,6 +5,7 @@ import { getPref, setPref } from "./utils/prefs";
 import { sciHubCustomResolver, presetSciHubCustomResolvers } from "./modules/CustomResolver";
 import { CustomResolverManager } from "./modules/CustomResolverManager";
 import { Common } from "./modules/Common";
+import { SciHubFetcher } from "./modules/SciHubFetcher";
 
 async function onStartup() {
   await Promise.all([
@@ -62,7 +63,10 @@ async function onMainWindowUnload(win: Window): Promise<void> {
   addon.data.dialog?.window?.close();
 }
 
-function onShutdown(): void {
+// removeResolvers: the plugin is being disabled or uninstalled, not updated.
+function onShutdown(removeResolvers = false): void {
+  SciHubFetcher.cancelAll();
+  if (removeResolvers) CustomResolverManager.shared.detachFromZotero();
   Common.unregisterMenus();
   ztoolkit.unregisterAll();
   addon.data.dialog?.window?.close();
