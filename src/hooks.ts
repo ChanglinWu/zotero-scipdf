@@ -28,7 +28,7 @@ async function onStartup() {
       const resolver = sciHubCustomResolver(url, autoDownload);
       CustomResolverManager.shared.appendCustomResolversInZotero([resolver]);
     } else {
-      CustomResolverManager.shared.appendCustomResolversInZotero(presetSciHubCustomResolvers(true));
+      CustomResolverManager.shared.appendCustomResolversInZotero(presetSciHubCustomResolvers(false));
     }
   } else {
     // Restore saved choices without re-adding defaults or enabling downloads.

@@ -76,10 +76,10 @@ test("restart preserves an intentionally empty resolver list", async () => {
   assert.deepEqual(await start({ saved: [] }), []);
 });
 
-test("first installation still initializes the preset resolvers", async () => {
+test("first installation adds the preset resolvers with automatic download off", async () => {
   assert.deepEqual(
     await start({ installed: false }),
-    JSON.parse(JSON.stringify(resolvers.presetSciHubCustomResolvers(true))),
+    JSON.parse(JSON.stringify(resolvers.presetSciHubCustomResolvers(false))),
   );
 });
 

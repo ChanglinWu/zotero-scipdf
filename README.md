@@ -30,4 +30,4 @@ Upon first installation, the plugin will come pre-configured with some common Sc
 
 ## Modified version
 
-This is a modified copy of [syt2/zotero-scipdf](https://github.com/syt2/zotero-scipdf) (AGPL-3.0). 8.1.4-patched (2026-12-28) fixes resolver clean-up on disable/uninstall, settings labels, migration of the automatic-download choice, DOI matching, duplicate and misfiled PDFs, and long retries. Build: `npm ci`, then the two steps in `build-xpi.py`.
+This is a modified copy of [syt2/zotero-scipdf](https://github.com/syt2/zotero-scipdf) (AGPL-3.0). 8.1.4-patched (2026-12-28) fixes resolver clean-up on disable/uninstall, settings labels, migration of the automatic-download choice, DOI matching, duplicate and misfiled PDFs, and long retries; automatic download is off on first installation. Build: `npm ci`, then the two steps in `build-xpi.py`.
