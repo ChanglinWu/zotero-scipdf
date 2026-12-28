@@ -1,4 +1,3 @@
-import { LargePrefHelper } from "zotero-plugin-toolkit";
 import { config } from "../../package.json";
 import {
   CustomResolver,
@@ -10,20 +9,19 @@ import {
 export class CustomResolverManager {
   private static _shared?: CustomResolverManager;
   private static zoteroCustomResolversPrefKey: Readonly<string> = 'extensions.zotero.findPDFs.resolvers';
-  private static customResolversPrefKey: Readonly<string> = 'resolvers';
-  private static customResolversLargerPrefKey: Readonly<string> = 'userCustomResolvers';
+  // The name (without a dot) under which earlier versions stored the list.
+  private static customResolversPrefKey: Readonly<string> = `${config.prefsPrefix}resolvers`;
   static get shared() {
     if (!this._shared) { this._shared = new CustomResolverManager(); }
     return this._shared;
   }
 
   // user custom resolvers
-  private prefs = new LargePrefHelper(CustomResolverManager.customResolversLargerPrefKey, config.prefsPrefix, 'parser');
-  get customResolvers() {
-    return this.prefs.getValue(CustomResolverManager.customResolversPrefKey) as CustomResolver[] ?? [];
+  get customResolvers(): CustomResolver[] {
+    return this.read(CustomResolverManager.customResolversPrefKey);
   }
   private set customResolvers(value: CustomResolver[]) {
-    this.prefs.setValue(CustomResolverManager.customResolversPrefKey, value);
+    Zotero.Prefs.set(CustomResolverManager.customResolversPrefKey, JSON.stringify(value), true);
   }
 
   // system custom resolvers
@@ -44,8 +42,11 @@ export class CustomResolverManager {
     const own = this.customResolvers;
     this.customResolversInZotero = this.customResolversInZotero.filter(value => !own.some(e => isCustomResolverEqual(e, value)));
   }
-  private get customResolversInZotero() {
-    const values = Zotero.Prefs.get(CustomResolverManager.zoteroCustomResolversPrefKey, true);
+  private get customResolversInZotero(): CustomResolver[] {
+    return this.read(CustomResolverManager.zoteroCustomResolversPrefKey);
+  }
+  private read(key: string): CustomResolver[] {
+    const values = Zotero.Prefs.get(key, true);
     if (typeof values !== 'string') { return []; }
     if (!values.trim()) { return []; }
     try {
@@ -53,7 +54,7 @@ export class CustomResolverManager {
       return (Array.isArray(result) ? result : [result]).filter(r => r && typeof r === 'object') as CustomResolver[];
     } catch (e) {
       // Same as Zotero, which ignores a value it cannot parse.
-      Zotero.debug(`[Sci-PDF] ignoring malformed ${CustomResolverManager.zoteroCustomResolversPrefKey}: ${values}`);
+      Zotero.debug(`[Sci-PDF] ignoring malformed ${key}: ${values}`);
       Zotero.logError(e as Error);
       return [];
     }

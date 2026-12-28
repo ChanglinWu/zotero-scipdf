@@ -14,7 +14,7 @@
 > [Zotero中文社区相关信息](https://zotero-chinese.com/user-guide/plugins/Zotero-scihub.html#操作步骤)  
 
 # 使用
-下载并安装[最新版插件](https://github.com/syt2/zotero-scipdf/releases/latest/download/zotero-scipdf.xpi)。
+下载并安装[最新版插件](https://github.com/ChanglinWu/zotero-scipdf/releases/latest)。
 
 - 对于安装插件前已经缺失附件的item，右键该item，点击`查找全文`即可
 - 对于新增的带有`DOI`的条目，如果在首选项内勾选了`自动下载PDF`选项，则Zotero会自动尝试下载附件

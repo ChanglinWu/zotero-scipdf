@@ -16,7 +16,7 @@ It automatically writes Sci-Hub's resolver into the `extensions.zotero.findPDFs.
 > [Zotero Chinese user guide](https://zotero-chinese.com/user-guide/plugins/Zotero-scihub.html#操作步骤)  
 
 # Usage
-Download and install the [latest release xpi file](https://github.com/syt2/zotero-scipdf/releases/latest/download/sci-pdf.xpi).
+Download and install the [latest release xpi file](https://github.com/ChanglinWu/zotero-scipdf/releases/latest).
 
 - For items missing attachments prior to the installation of the plugin, right-click on the item and click on `Find Full Text`.
 - For newly added items with a `DOI`, if the `Automatically download PDFs` option is enabled in the preferences, Zotero will attempt to download the attachments automatically.
@@ -30,4 +30,15 @@ Upon first installation, the plugin will come pre-configured with some common Sc
 
 ## Modified version
 
-This is a modified copy of [syt2/zotero-scipdf](https://github.com/syt2/zotero-scipdf) (AGPL-3.0). 8.1.4-patched (2026-12-28) fixes resolver clean-up on disable/uninstall, settings labels, migration of the automatic-download choice, DOI matching, duplicate and misfiled PDFs, and long retries; automatic download is off on first installation. Build: `npm ci`, then the two steps in `build-xpi.py`.
+This is a modified copy of [syt2/zotero-scipdf](https://github.com/syt2/zotero-scipdf) (AGPL-3.0), changed in December 2026. It is not maintained by the original author.
+
+- Security: `zotero-plugin-toolkit` is no longer bundled. It tries to register `zotero://plugin`, which installs a plugin from any URL without asking, and `zotero://ztoolkit-debug`, which runs code from a link after a prompt or password check. Zotero 10.0.11 blocks both itself; earlier versions may not. There are no runtime dependencies now.
+- Updates no longer come from the original repository.
+- Automatic download is off on first installation, and the choice survives upgrades.
+- Disabling or uninstalling removes the plugin's resolvers from Zotero.
+- Only the item's own DOI is used; items that already have a PDF are skipped.
+- A failing file server no longer blocks the queue.
+
+Build: `npm ci --ignore-scripts`, then the two steps in `build-xpi.py`. Tests: `npm run test:unit`.
+
+Many papers on Sci-Hub are there without the publisher's permission. Check your local law and your institution's rules; prefer open-access copies and library access.

@@ -36,7 +36,6 @@ async function start({ installed = true, saved = [], legacy = {} } = {}) {
     {
       "./utils/locale": { initLocale() {} },
       "./modules/preferenceScript": {},
-      "./utils/ztoolkit": {},
       "./utils/prefs": {
         getPref: (key) => prefs[key],
         setPref: (key, value) => (prefs[key] = value),

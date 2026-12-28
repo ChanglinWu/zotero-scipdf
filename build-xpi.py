@@ -30,7 +30,7 @@ values = {
     "__addonID__": cfg["addonID"],
     "__addonRef__": cfg["addonRef"],
     "__addonInstance__": cfg["addonInstance"],
-    "__updateURL__": "https://github.com/syt2/zotero-scipdf/releases/download/release/update.json",
+    "__updateURL__": "https://raw.githubusercontent.com/ChanglinWu/zotero-scipdf/main/update.json",
     "__buildTime__": datetime.datetime.now().isoformat(timespec="seconds"),
 }
 

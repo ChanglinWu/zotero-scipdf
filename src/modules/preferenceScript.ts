@@ -1,5 +1,6 @@
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
+import { Utils } from "../utils/utils";
 import { isValidResolverURL, sciHubCustomResolver } from "./CustomResolver";
 import { CustomResolverManager } from "./CustomResolverManager";
 
@@ -30,14 +31,11 @@ export async function registerPrefsScripts(_window: Window) {
         CustomResolverManager.shared.appendCustomResolversInZotero([resolver]);
         setedURLs.push(resolver.url);
       } else {
-        new ztoolkit.ProgressWindow(config.addonName, {
-          closeOnClick: true,
-          closeTime: 3000,
-        }).createLine({
-          text: getString("popwin-invalidurl", { args: { url } }),
-          type: 'fail',
-          progress: 0
-        }).show();
+        Utils.showPopWin(
+          config.addonName,
+          getString("popwin-invalidurl", { args: { url } }),
+          "fail",
+        );
       }
     }
     urlInput.value = setedURLs.join(',');

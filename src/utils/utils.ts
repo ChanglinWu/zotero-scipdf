@@ -1,4 +1,5 @@
 import { matchDOIs } from "./identifierPatterns";
+import { Popup } from "./popup";
 
 // The PDF was downloaded but could not be saved: another mirror will not help.
 export class AttachmentSaveError extends Error {
@@ -77,15 +78,6 @@ export class Utils {
     type?: "fail" | "success" | "default",
     closeTime: number = 3000,
   ) {
-    const win = new ztoolkit.ProgressWindow(title, {
-      closeOnClick: true,
-      closeTime: closeTime,
-    }).createLine({
-      text: message,
-      type: type,
-      progress: 0,
-    });
-    win.show(closeTime);
-    return win;
+    return new Popup(title, message, type, closeTime);
   }
 }

@@ -19,6 +19,7 @@ function load(path, imports = {}, globals = {}) {
 }
 const identifiers = load("../src/utils/identifierPatterns.ts");
 const { Utils, AttachmentSaveError } = load("../src/utils/utils.ts", {
+  "./popup": {},
   "./identifierPatterns": identifiers,
 });
 let nextID = 1;
@@ -130,7 +131,6 @@ function harness(request, { urls, attach, library } = {}) {
           },
         },
       },
-      ztoolkit: { log() {} },
     },
   );
   return {
@@ -377,7 +377,7 @@ test("download: bounded retries, Zotero file name, nothing left after cancel", a
     };
     const { Utils: U } = load(
       "../src/utils/utils.ts",
-      { "./identifierPatterns": identifiers },
+      { "./identifierPatterns": identifiers, "./popup": {} },
       {
         Zotero: {
           Attachments: {

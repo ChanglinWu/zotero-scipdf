@@ -4,6 +4,7 @@ import { SciHubFetcher } from "./SciHubFetcher";
 
 export class Common {
   private static readonly itemMenuID = "scipdf-itemmenu-scihub-fetch";
+  private static readonly legacyMenuID = "zotero-itemmenu-scihub-fetch";
 
   static async registerPrefs() {
     const prefOptions = {
@@ -13,10 +14,10 @@ export class Common {
       image: `chrome://${config.addonRef}/content/icons/sci-hub-logo.svg`,
       defaultXUL: true,
     };
-    await ztoolkit.getGlobal("Zotero").PreferencePanes.register(prefOptions);
+    await Zotero.PreferencePanes.register(prefOptions);
   }
 
-  static registerRightClickMenuItem() {
+  static registerRightClickMenuItem(win: _ZoteroTypes.MainWindow) {
     const menuIcon = `chrome://${config.addonRef}/content/icons/sci-hub-logo.svg`;
     if (Zotero.MenuManager) {
       // registerMenu() returns a namespaced ID, so compare by count.
@@ -57,22 +58,25 @@ export class Common {
       return;
     }
 
-    ztoolkit.Menu.register("item", {
-      tag: "menuitem",
-      id: "zotero-itemmenu-scihub-fetch",
-      label: getString("menuitem-fetch"),
-      isHidden: () => {
-        const items = Zotero.getActiveZoteroPane().getSelectedItems();
-        return !items.some((item) => item.isRegularItem());
-      },
-      commandListener: () => {
-        const zoteroPane = Zotero.getActiveZoteroPane();
-        SciHubFetcher.updateItems(zoteroPane.getSelectedItems()).catch((e) =>
-          Zotero.logError(e),
-        );
-      },
-      icon: menuIcon,
+    // Zotero 7 has no MenuManager.
+    const doc = win.document;
+    const menu = doc.getElementById("zotero-itemmenu");
+    if (!menu || doc.getElementById(this.legacyMenuID)) return;
+    const menuitem = doc.createXULElement("menuitem");
+    menuitem.id = this.legacyMenuID;
+    menuitem.setAttribute("class", "menuitem-iconic");
+    menuitem.setAttribute("label", getString("menuitem-fetch"));
+    menuitem.setAttribute("image", menuIcon);
+    menuitem.addEventListener("command", () => {
+      SciHubFetcher.updateItems(win.ZoteroPane.getSelectedItems()).catch((e) =>
+        Zotero.logError(e),
+      );
     });
+    menu.appendChild(menuitem);
+  }
+
+  static removeMenuItem(win: Window) {
+    win.document.getElementById(this.legacyMenuID)?.remove();
   }
 
   static unregisterMenus() {
@@ -80,5 +84,6 @@ export class Common {
       Zotero.MenuManager?.unregisterMenu(menuID);
     }
     addon.data.registeredMenuIDs = [];
+    for (const win of Zotero.getMainWindows()) this.removeMenuItem(win);
   }
 }

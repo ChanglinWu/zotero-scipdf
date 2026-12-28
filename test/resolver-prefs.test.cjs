@@ -6,7 +6,6 @@ const ts = require("typescript");
 
 const root = `${__dirname}/..`;
 const KEY = "extensions.zotero.findPDFs.resolvers";
-const plain = (value) => JSON.parse(JSON.stringify(value));
 
 function load(file, imports = {}, globals = {}) {
   const exports = {};
@@ -31,21 +30,10 @@ const resolver = load("CustomResolver");
 const pkg = { config: { prefsPrefix: "p", addonRef: "scipdf", addonName: "S" } };
 
 function manager(zotero, own) {
-  const prefs = { [KEY]: zotero };
-  const store = { resolvers: own };
+  const prefs = { [KEY]: zotero, presolvers: JSON.stringify(own) };
   const { CustomResolverManager } = load(
     "CustomResolverManager",
     {
-      "zotero-plugin-toolkit": {
-        LargePrefHelper: class {
-          getValue(key) {
-            return store[key];
-          }
-          setValue(key, value) {
-            store[key] = value;
-          }
-        },
-      },
       "../../package.json": pkg,
       "./CustomResolver": resolver,
     },
@@ -63,7 +51,7 @@ function manager(zotero, own) {
   return {
     shared: CustomResolverManager.shared,
     zotero: () => JSON.parse(prefs[KEY]),
-    own: () => plain(store.resolvers),
+    own: () => JSON.parse(prefs.presolvers),
   };
 }
 const legacy = (automatic) => ({
@@ -123,6 +111,7 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
     {
       "../../package.json": pkg,
       "../utils/locale": { getString: (key) => key },
+      "../utils/utils": { Utils: { showPopWin: () => errors++ } },
       "./CustomResolver": resolver,
       "./CustomResolverManager": {
         CustomResolverManager: { shared: m.shared },
@@ -130,16 +119,6 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
     },
     {
       addon: { data: {} },
-      ztoolkit: {
-        ProgressWindow: class {
-          createLine() {
-            return this;
-          }
-          show() {
-            errors++;
-          }
-        },
-      },
     },
   );
   const element = (name) => ({
@@ -169,9 +148,22 @@ test("every message used exists in every language", () => {
     .map((f) => readFileSync(`${root}/src/modules/${f}.ts`, "utf8"))
     .join("");
   const used = new Set(source.match(/(?<=")(?:popwin|menuitem|prefs)-[a-z]+(?=")/g));
+  used.delete("menuitem-iconic"); // a CSS class
   assert.ok(used.size > 10);
   for (const lang of readdirSync(`${root}/addon/locale`)) {
     const ftl = readFileSync(`${root}/addon/locale/${lang}/addon.ftl`, "utf8");
     for (const id of used) assert.match(ftl, new RegExp(`^${id}\\s*=`, "m"), lang);
+  }
+});
+test("no code from outside: no runtime dependency, eval or zotero:// handler", () => {
+  assert.equal(require("../package.json").dependencies, undefined);
+  for (const file of readdirSync(`${root}/src`, { recursive: true })) {
+    if (!file.endsWith(".ts")) continue;
+    const text = readFileSync(`${root}/src/${file}`, "utf8");
+    assert.doesNotMatch(
+      text,
+      /\beval\(|Function\(|loadSubScript|getProtocolHandler|AddonManager|from "[^."]/,
+      file,
+    );
   }
 });
