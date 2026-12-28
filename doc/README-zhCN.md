@@ -1,27 +1,58 @@
-# SciPDF For Zotero
-
-[![zotero target version](https://img.shields.io/badge/Zotero-7+-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
-[![Using Zotero Plugin Template](https://img.shields.io/badge/Using-Zotero%20Plugin%20Template-blue?style=flat-square&logo=github)](https://github.com/windingwind/zotero-plugin-template)
+# Sci-PDF for Zotero 10（改进版）
 
 [English](../README.md) | 简体中文
 
-# 介绍
-这是一个用于 Zotero7 和 Zotero8 的 Sci-Hub 插件。  
-此插件利用了 Zotero 内自带的 [PDF resolvers](https://www.zotero.org/support/kb/custom_pdf_resolvers)方案，将 Sci-Hub 的 resolver 自动填入 `extensions.zotero.findPDFs.resolvers` 字段，以实现在zotero内从sci-hub下载pdf。
+本插件是 [syt2/zotero-scipdf](https://github.com/syt2/zotero-scipdf)（AGPL-3.0-or-later）的修改版，2026 年 12 月针对 **Zotero 10** 改进，并在 10.0.11 上测试。原作者不负责维护本版本。安装包也允许装到 Zotero 7 至 9 和 11，但本版本没有在这些版本上测试过。
 
-> [Zotero代码](https://github.com/zotero/zotero/blob/5536f8d2bd08ddac9074b9df05b7d205273835e7/chrome/content/zotero/xpcom/attachments.js#L1350)  
-> [自定义PDF resolvers](https://www.zotero.org/support/kb/custom_pdf_resolvers)  
-> [Zotero中文社区相关信息](https://zotero-chinese.com/user-guide/plugins/Zotero-scihub.html#操作步骤)  
+**安全：** 已去掉原工具库中能从外部链接安装插件、执行代码的两个入口；对源码、依赖和打包结果的排查未发现后门。插件仍会访问设置中的网址，也会使用 Zotero 自己的接口，见[隐私](#隐私)。
 
-# 使用
-下载并安装[最新版插件](https://github.com/ChanglinWu/zotero-scipdf/releases/latest)。
+## 功能
 
-- 对于安装插件前已经缺失附件的item，右键该item，点击`查找全文`即可
-- 对于新增的带有`DOI`的条目，如果在首选项内勾选了`自动下载PDF`选项，则Zotero会自动尝试下载附件
+| 右键菜单 | 来自 | 查找顺序 | 何时可用 |
+| --- | --- | --- | --- |
+| 查找全文 | Zotero | DOI 页面、条目网址、开放获取，最后是自定义网址（需在设置中允许） | 有 DOI、网址或 PMCID，且没有 PDF 或 EPUB |
+| 获取PDF | 本插件 | 通过 Zotero 查开放获取（可选先试出版社页面），再查设置中的网址 | 所有普通条目；已有 PDF 或 EPUB 的会跳过 |
 
-### 增加/删除Sci-Hub站点
-首次安装时插件会内置部分常用的Sci-Hub站点，若需要添加其他Sci-Hub站点，或删除已有Sci-Hub站点的，可以在插件的设置界面内编辑，不同的站点以`,`或`，`分割
+设置中的网址需要 DOI：可以在 DOI 字段、Extra 中的 `DOI:` 行，或条目的网址里。
 
-# 常见问题
-- 缺失`DOI`的条目没有`查找全文`选项，也无法通过scihub下载
-- 已经关联了附件的条目没有`查找全文`选项
+Sci-Hub 上的许多论文未经出版方许可。请了解当地法律和所在机构的规定，优先使用开放获取版本和图书馆渠道。
+
+## 安装
+
+从[发布页](https://github.com/ChanglinWu/zotero-scipdf/releases/latest)下载 XPI，在 Zotero 中选择“工具 > 插件 > 齿轮 > 从文件安装插件”，然后重启一次 Zotero。新版本需要手动安装。
+
+## 设置
+
+- **先尝试出版社页面**：适合校园网或 VPN，默认关闭。Zotero 可能会弹出出版社的验证窗口。
+- **允许 Zotero 使用这些网址**：首次安装时关闭，升级时保持原状。关闭后只有“获取PDF”会用到这些网址。Zotero 10.0.11 保存条目时会忽略网址上的“自动”标记，所以真正关闭自动使用要靠这个开关。
+- **网址**：每行一个，没有 `{doi}` 时自动加在末尾。
+
+## 图书馆渠道
+
+- 校园网或 VPN：用“查找全文”，或打开出版社选项后用“获取PDF”，可以取得已订阅的论文；出版社仍可能拒绝。
+- 只能在浏览器里登录图书馆：在浏览器中打开论文，用 Zotero Connector 保存。
+- 图书馆查找（Library Lookup）：在 Zotero 设置的“常规”中填写图书馆的解析地址。
+
+## 找不到时
+
+- 要求人机验证的网站会被跳过，插件不会尝试通过验证。
+- “无法连接”：请检查网络和[代理设置](https://www.zotero.org/support/kb/connection_error)。
+- “可能不是这篇论文”：前两页既没有该 DOI，也没有标题中的大部分词。PDF 会保留，请自行核对。
+- 其他问题：在 Zotero 中打开调试输出日志，查找带 `[Sci-PDF]` 的行。
+
+## 隐私
+
+- “获取PDF”先把 DOI 发送给 Zotero 的开放获取服务；没有结果时，再依次发送给设置中的网址，直到有一个返回 PDF。被访问的网站能看到该 DOI 和您的 IP 地址。
+- 没有统计代码，不需要账号，没有运行时依赖。设置只保存在您的 Zotero 配置中。
+
+## 与原版的区别
+
+已包含上游截至 8.1.2 的代码。
+
+- 8.2.0：先查开放获取；新增真正控制 Zotero 是否使用这些网址的开关；可能挂错论文时提醒；批量结束后显示汇总；同一网站两次请求至少间隔 1 秒，连不上的网站不再重试；设置输入框加大；附件标题与 Zotero 一致；按 Zotero 11 的要求加载脚本；安装包内附 LICENSE 和 NOTICE。
+- 8.1.5：去掉 `zotero-plugin-toolkit`。它会尝试注册 `zotero://plugin`（不经确认安装任意网址的插件）和 `zotero://ztoolkit-debug`（确认或核对密码后执行链接中的代码）。Zotero 10.0.11 自己会屏蔽这两个入口，更早的版本可能不会。
+- 8.1.4：停用或卸载时清除写入的下载源；只使用条目自己的 DOI；不再重复下载；修复设置页文字；文件服务器出错时不再卡住整批。
+
+## 构建
+
+先运行 `npm ci --ignore-scripts`，再运行 `python build-xpi.py`。测试：`npm run test:unit`。

@@ -59,13 +59,20 @@ test("missing DOI still falls back to URL and preserves complete letter suffixes
   assert.deepEqual(Array.from(await Utils.extractDOIs(entry)), [doi]);
 });
 const resolver = load("../src/modules/CustomResolver.ts");
-function harness(request, { urls, attach, library } = {}) {
-  const windows = [],
+function harness(
+  request,
+  { urls, attach, library, openAccess, matches = true, prefs = {} } = {},
+) {
+  const summaries = [],
+    methods = [],
+    delays = [],
+    windows = [],
     calls = [],
     imports = [];
   const ui = {
     ...Utils,
     extractDOIs: Utils.extractDOIs,
+    matchesItem: async () => matches,
     attachRemotePDF: async (url, it, state) => {
       imports.push(url.href);
       return attach ? attach(state) : true;
@@ -77,7 +84,10 @@ function harness(request, { urls, attach, library } = {}) {
         closeTime,
         closed: false,
         updates: [],
-        addDescription() {},
+        lines: [],
+        addDescription(line) {
+          this.lines.push(line);
+        },
         changeLine(line) {
           this.updates.push(line);
         },
@@ -94,13 +104,14 @@ function harness(request, { urls, attach, library } = {}) {
           w.closed = true;
         },
       };
-      windows.push(w);
+      (title === "popwin-summarytitle" ? summaries : windows).push(w);
       return w;
     },
   };
   const { SciHubFetcher } = load(
     "../src/modules/SciHubFetcher.ts",
     {
+      "../utils/prefs": { getPref: (key) => prefs[key] },
       "../utils/locale": {
         getString: (key, options) =>
           options ? JSON.stringify(options.args) : key,
@@ -121,6 +132,14 @@ function harness(request, { urls, attach, library } = {}) {
     {
       Zotero: {
         debug() {},
+        logError() {},
+        Attachments: {
+          getFileResolvers: (it, m) => (methods.push(Array.from(m)), []),
+          addFileFromURLs: async (it, resolvers, options) => {
+            await options.onBeforeRequest();
+            return openAccess ? openAccess(it) : false;
+          },
+        },
         Libraries: {
           get: () => library ?? { editable: true, filesEditable: true },
         },
@@ -131,11 +150,19 @@ function harness(request, { urls, attach, library } = {}) {
           },
         },
       },
+      setTimeout: (fn, ms) => {
+        delays.push(ms);
+        fn();
+      },
+      clearTimeout() {},
     },
   );
   return {
     run: (items, skip = false) => SciHubFetcher.updateItems(items, skip),
     fetcher: SciHubFetcher,
+    summaries,
+    methods,
+    delays,
     windows,
     calls,
     imports,
@@ -164,7 +191,7 @@ test("502 advances to the next mirror with bounded requests and persistent progr
   assert.equal(h.calls.length, 2);
   assert.ok(h.calls.every((c) => c.url.endsWith("02822-y")));
   assert.equal(h.windows[0].closeTime, 0);
-  assert.equal(h.windows[0].updates.length, 2);
+  assert.equal(h.windows[0].updates.length, 3); // open access, two sites
   assert.equal(h.windows[0].closed, true);
   assert.equal(h.windows.at(-1).title, "popwin-fetchsuccess");
   assert.equal(h.imports.length, 1);
@@ -308,7 +335,7 @@ test("read-only libraries and an empty URL list make no request", async () => {
   const none = harness(() => page(200, true), { urls: ["a.example/{doi}"] });
   await none.run([item()]);
   assert.equal(ro.calls.length + none.calls.length, 0);
-  assert.equal(none.windows.at(-1).lineText, "popwin-nomirror");
+  assert.match(none.windows.at(-1).lineText, /popwin-nomirror/);
 });
 test("the whole URL template is used and special characters are encoded", async () => {
   const h = harness(() => page(200, true), {
@@ -380,6 +407,7 @@ test("download: bounded retries, Zotero file name, nothing left after cancel", a
       { "./identifierPatterns": identifiers, "./popup": {} },
       {
         Zotero: {
+          getString: () => "Full Text",
           Attachments: {
             getFileBaseNameFromItem: () => "Wu - 2026 - Title",
             createTemporaryStorageDirectory: async () => directory,
@@ -388,13 +416,14 @@ test("download: bounded retries, Zotero file name, nothing left after cancel", a
               state.cancelled = cancel;
             },
             createURLAttachmentFromTemporaryStorageDirectory: async (o) =>
-              (created = o),
+              (created = { ...o, id: 9 }),
           },
         },
       },
     );
     const url = new URL("https://x.org/1.pdf");
-    assert.equal(await U.attachRemotePDF(url, item(), state), !cancel);
+    assert.equal(!!(await U.attachRemotePDF(url, item(), state)), !cancel);
+    assert.equal(created?.title, cancel ? undefined : "Full Text");
     assert.equal(options.errorDelayMax, 0);
     assert.equal(options.noRetryOnThrottle, true);
     assert.equal(options.enforceFileType, true);
@@ -402,4 +431,74 @@ test("download: bounded retries, Zotero file name, nothing left after cancel", a
     assert.equal(created?.filename, cancel ? undefined : "Wu - 2026 - Title.pdf");
     assert.equal(removed, cancel);
   }
+});
+
+test("open access comes first and works without DOI or site", async () => {
+  const h = harness(() => page(200, true), {
+    urls: [],
+    openAccess: () => ({ getField: () => "Accepted Version" }),
+  });
+  await h.run([item("")]);
+  assert.equal(h.calls.length, 0);
+  assert.deepEqual(h.methods, [["oa"]]);
+  assert.equal(h.windows.at(-1).title, "popwin-fetchsuccess");
+  assert.match(h.windows.at(-1).lineText, /Accepted Version/);
+  const p = harness(() => page(200, true), { prefs: { publisherFirst: true } });
+  await p.run([item()]);
+  assert.deepEqual(p.methods, [["doi", "url", "oa"]]);
+  assert.equal(p.calls.length, 1);
+});
+test("a failing open-access lookup falls through to the sites", async () => {
+  const h = harness(() => page(200, true), {
+    openAccess: () => {
+      throw new Error("offline");
+    },
+  });
+  await h.run([item()]);
+  assert.equal(h.imports.length, 1);
+});
+test("unreachable sites are dropped after two failures; requests are spaced", async () => {
+  const h = harness(({ url }) => {
+    if (url.includes("a.example")) throw new Error("timeout");
+    return page(200, true);
+  });
+  await h.run([item(), item(), item(), item()]);
+  assert.equal(h.calls.filter((c) => c.url.includes("a.example")).length, 2);
+  assert.equal(h.imports.length, 4);
+  assert.ok(h.delays.length >= 3 && h.delays.every((d) => d > 0 && d <= 1000));
+  const zero = harness(() => page(0));
+  await zero.run([item()]);
+  assert.match(zero.windows.at(-1).lineText, /popwin-noconnection/);
+});
+test("a possible wrong paper is kept with a warning; the summary lists problems", async () => {
+  const h = harness(() => page(200, true), { matches: false });
+  await h.run([item(), item()]);
+  assert.equal(h.imports.length, 2);
+  assert.equal(h.windows.at(-1).title, "popwin-mismatchtitle");
+  assert.equal(h.windows.at(-1).closeTime, 0);
+  assert.equal(h.summaries.length, 1);
+  assert.equal(h.summaries[0].lines.length, 2);
+  assert.match(h.summaries[0].lineText, /"attached":2,"failed":0,"left":0/);
+});
+test("verification marker in the page title only is recognised", async () => {
+  const h = harness(() => ({
+    status: 200,
+    responseXML: {
+      documentElement: { innerHTML: "<title>Just a moment...</title>" },
+      querySelector: (s) => (s === "body" ? { innerHTML: "<p>x</p>" } : null),
+    },
+  }));
+  await h.run([item()]);
+  assert.match(h.windows.at(-1).lineText, /popwin-verification/);
+});
+test("matching the PDF text with the item", () => {
+  const match = (text, title, doi) => Utils.textMatchesItem(text, title, doi);
+  const filler = "lorem ipsum dolor sit amet consectetur ".repeat(10);
+  const title = "Thermal boundary conductance across bonded interfaces";
+  assert.equal(match(filler + "THERMAL BOUND- ARY conductance of interfaces", title), true);
+  assert.equal(match(filler, title, "10.1000/abc"), false);
+  assert.equal(match(`${filler} doi: 10.1000/ABC`, title, "10.1000/abc"), true);
+  assert.equal(match("short", title), null);
+  assert.equal(match(filler, "On GaN"), null);
+  assert.equal(match(filler, "键合界面热导的分子动力学研究 InP Si 界面"), null);
 });

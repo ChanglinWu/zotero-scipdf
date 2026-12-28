@@ -24,13 +24,14 @@ export class Utils {
     return [];
   }
 
-  // Returns whether the PDF was attached (false: cancelled during the download).
+  // Returns the attachment (false: cancelled during the download).
   static async attachRemotePDF(
     pdfURL: URL,
     item: Zotero.Item,
     state: { cancelled: boolean },
-  ): Promise<boolean> {
-    const title = item.getField("title") as string;
+  ): Promise<Zotero.Item | false> {
+    // As Zotero does: a short title, the metadata go into the file name.
+    const title = Zotero.getString("attachment.fullText");
     // zotero-types still has the old signature (item, formatString).
     const baseName = Zotero.Attachments.getFileBaseNameFromItem(item, {
       attachmentTitle: title,
@@ -49,7 +50,7 @@ export class Utils {
       } as Parameters<typeof Zotero.Attachments.downloadFile>[2]);
       if (state.cancelled) return false;
       try {
-        await Zotero.Attachments.createURLAttachmentFromTemporaryStorageDirectory(
+        return await Zotero.Attachments.createURLAttachmentFromTemporaryStorageDirectory(
           {
             directory: directory.path,
             libraryID: item.libraryID,
@@ -60,7 +61,6 @@ export class Utils {
             contentType: "application/pdf",
           },
         );
-        return true;
       } catch (error) {
         throw new AttachmentSaveError(
           (error as Error | null)?.message || String(error),
@@ -69,6 +69,48 @@ export class Utils {
     } finally {
       // Gone already when the attachment was created: Zotero moves the folder.
       if (directory.exists()) directory.remove(true);
+    }
+  }
+
+  // Does the text of the first pages belong to the item? null: cannot tell.
+  static textMatchesItem(
+    text: string,
+    title: string,
+    doi?: string,
+  ): boolean | null {
+    const fold = (value: string) =>
+      value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+    const compact = fold(text).replace(/[^\p{L}\p{N}]+/gu, "");
+    if (compact.length < 200) return null; // scanned pages without text
+    if (doi && compact.includes(fold(doi).replace(/[^\p{L}\p{N}]+/gu, ""))) {
+      return true;
+    }
+    const words = new Set(
+      fold(title.replace(/<[^>]+>/g, ""))
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((word) => word.length >= 4),
+    );
+    if (words.size < 3 || !/^[\p{Script=Latin}\p{N}\P{L}]+$/u.test(title)) {
+      return null;
+    }
+    const found = [...words].filter((word) => compact.includes(word)).length;
+    return found / words.size >= 0.5;
+  }
+
+  static async matchesItem(attachment: Zotero.Item, item: Zotero.Item) {
+    try {
+      const { text } = await (Zotero as any).PDFWorker.getFullText(
+        attachment.id,
+        2,
+      );
+      return this.textMatchesItem(
+        text || "",
+        item.getField("title") as string,
+        (await this.extractDOIs(item))[0],
+      );
+    } catch (error) {
+      Zotero.logError(error as Error);
+      return null;
     }
   }
 

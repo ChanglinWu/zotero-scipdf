@@ -1,4 +1,6 @@
+import { FluentMessageId } from "../../typings/i10n";
 import { getString } from "../utils/locale";
+import { getPref } from "../utils/prefs";
 import { config } from "../../package.json";
 import { AttachmentSaveError, Utils } from "../utils/utils";
 import { isValidResolverURL } from "./CustomResolver";
@@ -23,6 +25,31 @@ class BlockedMirrorError extends Error {
     this.name = "BlockedMirrorError";
     Object.setPrototypeOf(this, BlockedMirrorError.prototype);
   }
+}
+
+// The site cannot be reached, times out or answers with a server error.
+class ConnectionError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = "ConnectionError";
+    Object.setPrototypeOf(this, ConnectionError.prototype);
+  }
+}
+
+interface FetchResult {
+  attached?: boolean;
+  warning?: boolean;
+  title: FluentMessageId;
+  reason?: string;
+}
+
+interface HostStates {
+  skipped: Set<string>;
+  failures: Map<string, number>;
+  lastRequest: Map<string, number>;
 }
 
 export class SciHubFetcher {
@@ -89,7 +116,9 @@ export class SciHubFetcher {
       for (const item of claimed) {
         if (
           skipIfExistPDF &&
-          (await item.getBestAttachments()).some((a) => a.isPDFAttachment())
+          (await item.getBestAttachments()).some(
+            (a) => a.isPDFAttachment() || (a as any).isEPUBAttachment?.(),
+          )
         ) {
           withPDF++;
         } else {
@@ -117,27 +146,21 @@ export class SciHubFetcher {
 
   private static async fetchItems(filtered: Zotero.Item[], state: FetchState) {
     const templates = this.urlTemplates;
-    if (!templates.length) {
-      Utils.showPopWin(config.addonName, getString("popwin-nomirror"), "fail");
-      return;
-    }
-    // Do not retry a throttled or bot-blocked host again in this batch.
-    const throttledHosts = new Set<string>();
-    const blockedHosts = new Set<string>();
+    const hosts: HostStates = {
+      // Throttled, blocked or unreachable: not asked again in this batch.
+      skipped: new Set(),
+      failures: new Map(),
+      lastRequest: new Map(),
+    };
+    const problems: string[] = [];
+    let attached = 0;
+    let failed = 0;
     for (const [itemIndex, item] of filtered.entries()) {
       if (state.cancelled) break;
-      const scihubUrls = await this.buildSciHubURLs(item, templates);
-      if (!scihubUrls.length) {
-        Utils.showPopWin(
-          getString("popwin-doimissing"),
-          item.getDisplayTitle(),
-          "fail",
-        );
-        continue;
-      }
+      const itemTitle = item.getDisplayTitle();
       const win = Utils.showPopWin(
         getString("popwin-fetching"),
-        item.getDisplayTitle(),
+        itemTitle,
         "default",
         0,
       );
@@ -149,78 +172,200 @@ export class SciHubFetcher {
         state.cancelRequest?.();
         close();
       };
-      let success = false;
-      let allNotFound = true;
-      let lastReason = "";
+      let result: FetchResult;
       try {
-        for (const [mirrorIndex, scihubUrl] of scihubUrls.entries()) {
-          if (state.cancelled) break;
-          if (throttledHosts.has(scihubUrl.host) || blockedHosts.has(scihubUrl.host)) {
-            allNotFound = false;
-            continue;
-          }
-          win.changeLine({
-            text: getString("popwin-fetchprogress", {
-              args: {
-                item: itemIndex + 1,
-                items: filtered.length,
-                mirror: mirrorIndex + 1,
-                mirrors: scihubUrls.length,
-                host: scihubUrl.host,
-                title: item.getDisplayTitle(),
-              },
+        win.changeLine({
+          text: getString("popwin-openaccess", {
+            args: {
+              item: itemIndex + 1,
+              items: filtered.length,
+              title: itemTitle,
+            },
+          }),
+          progress: 0,
+        });
+        result =
+          (await this.fetchOpenAccess(item, state)) ??
+          (await this.fetchFromSites(item, templates, hosts, state, (site) =>
+            win.changeLine({
+              text: getString("popwin-fetchprogress", {
+                args: {
+                  item: itemIndex + 1,
+                  items: filtered.length,
+                  title: itemTitle,
+                  ...site,
+                },
+              }),
+              progress: ((site.mirror - 1) / site.mirrors) * 100,
             }),
-            progress: (mirrorIndex / scihubUrls.length) * 100,
-          });
-          try {
-            success = await this.fetchPDF(scihubUrl, item, state);
-            break;
-          } catch (error) {
-            if (state.cancelled) break;
-            const status = (error as { status?: number } | null)?.status;
-            if (status === 429 || status === 503) {
-              throttledHosts.add(scihubUrl.host);
-            }
-            if (error instanceof BlockedMirrorError || status === 403) {
-              blockedHosts.add(scihubUrl.host);
-            }
-            allNotFound &&= error instanceof PDFNotFoundError;
-            const message = error instanceof Error ? error.message : String(error);
-            lastReason = `${scihubUrl.host}: ${message}`;
-            Zotero.debug(`[Sci-PDF] ${scihubUrl.href}: ${message}`);
-            if (error instanceof AttachmentSaveError) {
-              lastReason = message;
-              break;
-            }
-          } finally {
-            state.cancelRequest = undefined;
-          }
-        }
+          ));
+      } catch (error) {
+        // One bad item must not end the batch.
+        Zotero.logError(error as Error);
+        result = {
+          title: "popwin-fetchfailed",
+          reason: (error as Error | null)?.message || String(error),
+        };
       } finally {
         win.win.close = close;
         close();
       }
-      if (state.cancelled && !success) {
-        Utils.showPopWin(getString("popwin-cancelled"), item.getDisplayTitle());
+      if (state.cancelled && !result.attached) {
+        Utils.showPopWin(getString("popwin-cancelled"), itemTitle);
         break;
       }
-      const title = getString(
-        success
-          ? "popwin-fetchsuccess"
-          : allNotFound
-            ? "popwin-pdfnotavaliable"
-            : "popwin-fetchfailed",
-      );
-      const message = success || !lastReason
-        ? item.getDisplayTitle()
-        : `${item.getDisplayTitle()}\n${lastReason}`;
+      if (result.attached) attached++;
+      else failed++;
+      if (!result.attached || result.warning) {
+        problems.push(
+          `${itemTitle}: ${result.reason || getString(result.title)}`,
+        );
+      }
       Utils.showPopWin(
-        title,
-        message,
-        success ? "success" : "fail",
-        success ? 5000 : 8000,
+        getString(result.title),
+        result.reason ? `${itemTitle}\n${result.reason}` : itemTitle,
+        result.attached && !result.warning ? "success" : "fail",
+        // A possible wrong paper stays on screen until it is clicked away.
+        result.warning ? 0 : result.attached ? 5000 : 8000,
       );
     }
+    if (filtered.length > 1) {
+      const summary = Utils.showPopWin(
+        getString("popwin-summarytitle"),
+        getString("popwin-summary", {
+          args: { attached, failed, left: filtered.length - attached - failed },
+        }),
+        problems.length ? "fail" : "success",
+        problems.length ? 0 : 8000,
+      );
+      for (const line of problems.slice(0, 10)) summary.addDescription(line);
+      if (problems.length > 10) summary.addDescription("…");
+    }
+  }
+
+  // Zotero's own lookup; null if it found nothing.
+  private static async fetchOpenAccess(
+    item: Zotero.Item,
+    state: FetchState,
+  ): Promise<FetchResult | null> {
+    try {
+      const attachments = Zotero.Attachments as any;
+      const methods = getPref("publisherFirst") ? ["doi", "url", "oa"] : ["oa"];
+      const attachment = await attachments.addFileFromURLs(
+        item,
+        attachments.getFileResolvers(item, methods),
+        {
+          onBeforeRequest: async () => {
+            if (state.cancelled) throw new Error("cancelled");
+          },
+        },
+      );
+      if (!attachment) return null;
+      return {
+        attached: true,
+        title: "popwin-fetchsuccess",
+        reason: getString("popwin-oasuccess", {
+          args: { version: attachment.getField("title") },
+        }),
+      };
+    } catch (error) {
+      if (!state.cancelled) Zotero.logError(error as Error);
+      return null;
+    }
+  }
+
+  private static async fetchFromSites(
+    item: Zotero.Item,
+    templates: string[],
+    hosts: HostStates,
+    state: FetchState,
+    onSite: (site: { host: string; mirror: number; mirrors: number }) => void,
+  ): Promise<FetchResult> {
+    if (!templates.length) {
+      return {
+        title: "popwin-pdfnotavaliable",
+        reason: getString("popwin-nomirror"),
+      };
+    }
+    const urls = await this.buildSciHubURLs(item, templates);
+    if (!urls.length) return { title: "popwin-doimissing" };
+    let allNotFound = true;
+    let lastReason = "";
+    for (const [index, url] of urls.entries()) {
+      if (state.cancelled) break;
+      if (hosts.skipped.has(url.host)) {
+        allNotFound = false;
+        lastReason ||= getString("popwin-siteskipped");
+        continue;
+      }
+      onSite({ host: url.host, mirror: index + 1, mirrors: urls.length });
+      try {
+        await this.waitForTurn(url.host, hosts, state);
+        if (state.cancelled) break;
+        const attachment = await this.fetchPDF(url, item, state);
+        hosts.failures.delete(url.host);
+        if (!attachment) break;
+        if ((await Utils.matchesItem(attachment, item)) === false) {
+          return {
+            attached: true,
+            warning: true,
+            title: "popwin-mismatchtitle",
+            reason: getString("popwin-mismatch"),
+          };
+        }
+        return { attached: true, title: "popwin-fetchsuccess" };
+      } catch (error) {
+        if (state.cancelled) break;
+        const message = (error as Error | null)?.message || String(error);
+        Zotero.debug(`[Sci-PDF] ${url.href}: ${message}`);
+        if (error instanceof AttachmentSaveError) {
+          return { title: "popwin-fetchfailed", reason: message };
+        }
+        const status = (error as { status?: number } | null)?.status;
+        if (error instanceof ConnectionError) {
+          const count = (hosts.failures.get(url.host) ?? 0) + 1;
+          hosts.failures.set(url.host, count);
+          if (count >= 2) hosts.skipped.add(url.host);
+        } else {
+          hosts.failures.delete(url.host);
+        }
+        if (
+          status === 429 ||
+          status === 503 ||
+          error instanceof BlockedMirrorError
+        ) {
+          hosts.skipped.add(url.host);
+        }
+        allNotFound &&= error instanceof PDFNotFoundError;
+        lastReason = `${url.host}: ${message}`;
+      } finally {
+        state.cancelRequest = undefined;
+      }
+    }
+    return {
+      title: allNotFound ? "popwin-pdfnotavaliable" : "popwin-fetchfailed",
+      reason: allNotFound ? "" : lastReason,
+    };
+  }
+
+  // At least a second between two requests to the same site, as Zotero does.
+  private static async waitForTurn(
+    host: string,
+    hosts: HostStates,
+    state: FetchState,
+  ) {
+    const wait = (hosts.lastRequest.get(host) ?? 0) + 1000 - Date.now();
+    if (wait > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, wait);
+        state.cancelRequest = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      state.cancelRequest = undefined;
+    }
+    hosts.lastRequest.set(host, Date.now());
   }
 
   private static async buildSciHubURLs(
@@ -261,13 +406,13 @@ export class SciHubFetcher {
     return null;
   }
 
-  // Returns whether the PDF was attached (false: cancelled on the way).
+  // Returns the attachment (false: cancelled on the way).
   private static async fetchPDF(
     scihubUrl: URL,
     item: Zotero.Item,
     state: FetchState,
-  ): Promise<boolean> {
-    const xhr = await Zotero.HTTP.request("GET", scihubUrl.href, {
+  ): Promise<Zotero.Item | false> {
+    const request = Zotero.HTTP.request("GET", scihubUrl.href, {
       responseType: "document",
       timeout: 15000,
       errorDelayMax: 0,
@@ -282,6 +427,9 @@ export class SciHubFetcher {
           "Mozilla/5.0 (iPhone; CPU iPhone OS 11_3_1 like Mac OS X) AppleWebKit/603.1.30 (KHTML, like Gecko) Version/10.0 Mobile/14E304 Safari/602.1",
       },
     });
+    const xhr = await request.catch((error: Error | null) => {
+      throw new ConnectionError(error?.message || String(error));
+    });
     state.cancelRequest = undefined;
     if (state.cancelled) return false;
     if (xhr.status === 403) {
@@ -290,6 +438,13 @@ export class SciHubFetcher {
         { status: 403 },
       );
     }
+    // Zotero reports a network failure as status 0.
+    if (xhr.status === 0) {
+      throw new ConnectionError(getString("popwin-noconnection"));
+    }
+    if (xhr.status >= 500) {
+      throw new ConnectionError(`HTTP ${xhr.status}`, xhr.status);
+    }
     if (xhr.status !== 200) {
       throw Object.assign(new Error(`HTTP ${xhr.status} ${xhr.statusText}`), {
         status: xhr.status,
@@ -297,9 +452,10 @@ export class SciHubFetcher {
     }
     const doc = xhr.responseXML;
     const body = doc?.querySelector("body");
+    // With <head>: some verification pages only say so in the title.
     const html = String(
-      (body as HTMLElement | null)?.innerHTML ||
-        (doc as unknown as HTMLElement | null)?.innerHTML ||
+      (doc?.documentElement as HTMLElement | null | undefined)?.innerHTML ||
+        (body as HTMLElement | null)?.innerHTML ||
         "",
     );
     let rawPDFUrl = this.getRawPDFUrl(doc, this.pdfSelectors);

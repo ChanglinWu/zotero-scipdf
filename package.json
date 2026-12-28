@@ -1,7 +1,7 @@
 {
   "name": "zotero-scipdf",
-  "version": "8.1.5",
-  "description": "Download PDF from Sci-Hub automatically For Zotero",
+  "version": "8.2.0",
+  "description": "Modified copy of syt2/zotero-scipdf, improved for Zotero 10",
   "config": {
     "addonName": "Sci-PDF",
     "addonID": "scipdf@ytshen.com",

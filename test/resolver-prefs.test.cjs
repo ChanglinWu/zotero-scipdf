@@ -106,12 +106,17 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
   const m = manager(JSON.stringify([saved]), [saved]);
   const listeners = {};
   let errors = 0;
+  const saved2 = {};
   const { registerPrefsScripts } = load(
     "preferenceScript",
     {
       "../../package.json": pkg,
       "../utils/locale": { getString: (key) => key },
       "../utils/utils": { Utils: { showPopWin: () => errors++ } },
+      "../utils/prefs": {
+        getPref: (key) => saved2[key],
+        setPref: (key, value) => (saved2[key] = value),
+      },
       "./CustomResolver": resolver,
       "./CustomResolverManager": {
         CustomResolverManager: { shared: m.shared },
@@ -128,13 +133,39 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
   });
   const box = element("box");
   const input = element("input");
+  const use = element("use");
+  const publisher = element("publisher");
   await registerPrefsScripts({
-    document: { querySelector: (s) => (s.includes("auto") ? box : input) },
+    document: {
+      querySelector: (s) =>
+        s.includes("auto")
+          ? box
+          : s.includes("useIn")
+            ? use
+            : s.includes("publisher")
+              ? publisher
+              : input,
+    },
   });
   input.value = "https://a.example/; https://b.example;";
   listeners.input();
   assert.equal(errors, 0);
   assert.equal(m.own().length, 2);
+  use.checked = false;
+  listeners.use();
+  assert.equal(m.zotero().length, 0);
+  assert.equal(m.own().length, 2);
+  assert.equal(box.disabled, true);
+  input.value = "https://c.example/";
+  listeners.input();
+  assert.equal(m.zotero().length, 0);
+  assert.equal(m.own().length, 1);
+  use.checked = true;
+  listeners.use();
+  assert.equal(m.zotero().length, 1);
+  publisher.checked = true;
+  listeners.publisher();
+  assert.equal(saved2.publisherFirst, true);
   input.value = "b.example";
   listeners.input();
   assert.equal(errors, 1);
@@ -149,10 +180,15 @@ test("every message used exists in every language", () => {
     .join("");
   const used = new Set(source.match(/(?<=")(?:popwin|menuitem|prefs)-[a-z]+(?=")/g));
   used.delete("menuitem-iconic"); // a CSS class
+  const page = readFileSync(`${root}/addon/content/preferences.xhtml`, "utf8");
+  const paneIDs = Array.from(page.matchAll(/data-l10n-id="([^"]+)"/g), (m) => m[1]);
+  assert.doesNotMatch(page, /\son[a-z]+=/);
   assert.ok(used.size > 10);
   for (const lang of readdirSync(`${root}/addon/locale`)) {
     const ftl = readFileSync(`${root}/addon/locale/${lang}/addon.ftl`, "utf8");
-    for (const id of used) assert.match(ftl, new RegExp(`^${id}\\s*=`, "m"), lang);
+    for (const id of used) assert.match(ftl, new RegExp(`^${id}\\s*=`, "m"), `${lang} ${id}`);
+    const pane = readFileSync(`${root}/addon/locale/${lang}/preferences.ftl`, "utf8");
+    for (const id of paneIDs) assert.match(pane, new RegExp(`^${id}\\s*=`, "m"), `${lang} ${id}`);
   }
 });
 test("no code from outside: no runtime dependency, eval or zotero:// handler", () => {

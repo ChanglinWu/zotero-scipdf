@@ -1,17 +1,13 @@
-"""Assemble the Sci-PDF XPI from the scaffold build directory.
+"""Bundle the source and assemble the Sci-PDF XPI. The same source gives the same file.
 
-Usage (from this directory):
-  1) npx esbuild src/index.ts --bundle \
-       --target=firefox115 --format=iife --platform=browser \
-       --define:__env__='"production"' \
-       --outfile=.scaffold/scipdf.bundle.js
-  2) python build-xpi.py
+Usage (from this directory, after npm ci --ignore-scripts): python build-xpi.py
 """
-import datetime
+import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -31,13 +27,25 @@ values = {
     "__addonRef__": cfg["addonRef"],
     "__addonInstance__": cfg["addonInstance"],
     "__updateURL__": "https://raw.githubusercontent.com/ChanglinWu/zotero-scipdf/main/update.json",
-    "__buildTime__": datetime.datetime.now().isoformat(timespec="seconds"),
 }
 
+subprocess.run(
+    [
+        os.path.join(ROOT, "node_modules", ".bin", "esbuild"),
+        "src/index.ts",
+        "--bundle",
+        "--target=firefox115",
+        "--format=iife",
+        "--platform=browser",
+        '--define:__env__="production"',
+        "--outfile=" + BUNDLE,
+        "--log-level=warning",
+    ],
+    cwd=ROOT,
+    check=True,
+)
 if os.path.exists(OUT):
     shutil.rmtree(OUT)
-if not os.path.isfile(BUNDLE):
-    raise SystemExit("Missing bundled script: " + BUNDLE)
 os.makedirs(os.path.join(OUT, "content", "scripts"), exist_ok=True)
 shutil.copy2(BUNDLE, os.path.join(OUT, "content", "scripts", "scipdf.js"))
 
@@ -71,11 +79,29 @@ for base, _dirs, files in os.walk(SRC):
         else:
             shutil.copy2(src_path, dst_path)
 
+shutil.copy2(os.path.join(ROOT, "LICENSE"), OUT)
+with open(os.path.join(OUT, "NOTICE.txt"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(
+        f"Sci-PDF {pkg['version']}, a modified copy of "
+        "https://github.com/syt2/zotero-scipdf by syt2.\n"
+        "Modified in December 2026. Not maintained by the original author.\n"
+        "Licence: AGPL-3.0-or-later, see LICENSE.\n"
+        f"Source of this version: {pkg['homepage'].split('#')[0]}, tag v{pkg['version']}\n"
+    )
+
 os.makedirs(os.path.dirname(DEST), exist_ok=True)
 with zipfile.ZipFile(DEST, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-    for base, _dirs, files in os.walk(OUT):
-        for name in sorted(files):
-            path = os.path.join(base, name)
-            z.write(path, os.path.relpath(path, OUT).replace("\\", "/"))
+    names = sorted(
+        os.path.relpath(os.path.join(base, name), OUT).replace("\\", "/")
+        for base, _dirs, files in os.walk(OUT)
+        for name in files
+    )
+    for name in names:
+        info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o644 << 16
+        with open(os.path.join(OUT, name), "rb") as f:
+            z.writestr(info, f.read())
 
 print("Wrote", os.path.abspath(DEST), os.path.getsize(DEST), "bytes")
+print("sha256", hashlib.sha256(open(DEST, "rb").read()).hexdigest())

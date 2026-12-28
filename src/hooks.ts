@@ -23,6 +23,8 @@ async function onStartup() {
     if (Zotero.Prefs.get("zoteroscihub.automatic_pdf_download")) {
       autoDownload = true;
     }
+    // Zotero's own lookups use the sites only after the user turns that on.
+    setPref("useInZotero", autoDownload);
     if (url && typeof url === 'string') {
       const resolver = sciHubCustomResolver(url, autoDownload);
       CustomResolverManager.shared.appendCustomResolversInZotero([resolver]);

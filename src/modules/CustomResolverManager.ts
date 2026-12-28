@@ -11,6 +11,7 @@ export class CustomResolverManager {
   private static zoteroCustomResolversPrefKey: Readonly<string> = 'extensions.zotero.findPDFs.resolvers';
   // The name (without a dot) under which earlier versions stored the list.
   private static customResolversPrefKey: Readonly<string> = `${config.prefsPrefix}resolvers`;
+  private static useInZoteroPrefKey: Readonly<string> = `${config.prefsPrefix}.useInZotero`;
   static get shared() {
     if (!this._shared) { this._shared = new CustomResolverManager(); }
     return this._shared;
@@ -25,8 +26,19 @@ export class CustomResolverManager {
   }
 
   // system custom resolvers
+  // Whether Zotero's own lookups may use the plugin's sites. An entry with
+  // automatic: false is not enough: Zotero 10 uses it when saving items, too.
+  get useInZotero(): boolean {
+    return Zotero.Prefs.get(CustomResolverManager.useInZoteroPrefKey, true) !== false;
+  }
+  set useInZotero(value: boolean) {
+    Zotero.Prefs.set(CustomResolverManager.useInZoteroPrefKey, value, true);
+    if (value) this.appendCustomResolversInZotero(this.customResolvers);
+    else this.detachFromZotero();
+  }
+
   appendCustomResolversInZotero(resolvers: CustomResolver[] | Readonly<CustomResolver[]>) {
-    this.customResolversInZotero = this.customResolversInZotero.concat(resolvers.filter(value => this.customResolversInZotero.findIndex(e => isCustomResolverEqual(e, value)) < 0))
+    if (this.useInZotero) this.customResolversInZotero = this.customResolversInZotero.concat(resolvers.filter(value => this.customResolversInZotero.findIndex(e => isCustomResolverEqual(e, value)) < 0))
     this.customResolvers = this.customResolvers.concat(resolvers.filter(value => this.customResolvers.findIndex(e => isCustomResolverEqual(e, value)) < 0))
   }
   removeCustomResolversInZotero(resolvers: CustomResolver[]) {
