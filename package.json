@@ -1,6 +1,6 @@
 {
   "name": "zotero-scipdf",
-  "version": "8.2.0",
+  "version": "8.3.0",
   "description": "Modified copy of syt2/zotero-scipdf, improved for Zotero 10",
   "config": {
     "addonName": "Sci-PDF",

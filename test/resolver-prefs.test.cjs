@@ -175,10 +175,10 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
   assert.deepEqual(m.zotero(), []);
 });
 test("every message used exists in every language", () => {
-  const source = ["Common", "SciHubFetcher", "preferenceScript"]
+  const source = ["Common", "SciHubFetcher", "preferenceScript", "BrowserAssist"]
     .map((f) => readFileSync(`${root}/src/modules/${f}.ts`, "utf8"))
     .join("");
-  const used = new Set(source.match(/(?<=")(?:popwin|menuitem|prefs)-[a-z]+(?=")/g));
+  const used = new Set(source.match(/(?<=")(?:popwin|menuitem|prefs|browser)-[a-z]+(?=")/g));
   used.delete("menuitem-iconic"); // a CSS class
   const page = readFileSync(`${root}/addon/content/preferences.xhtml`, "utf8");
   const paneIDs = Array.from(page.matchAll(/data-l10n-id="([^"]+)"/g), (m) => m[1]);

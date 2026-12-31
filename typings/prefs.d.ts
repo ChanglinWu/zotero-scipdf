@@ -10,6 +10,8 @@ declare namespace _ZoteroTypes {
       "firstInstall": boolean;
       "useInZotero": boolean;
       "publisherFirst": boolean;
+      "assistConfirmed": boolean;
+      "watchFolder": string;
     };
   }
 }

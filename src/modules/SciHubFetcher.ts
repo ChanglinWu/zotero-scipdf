@@ -5,6 +5,8 @@ import { config } from "../../package.json";
 import { AttachmentSaveError, Utils } from "../utils/utils";
 import { isValidResolverURL } from "./CustomResolver";
 import { CustomResolverManager } from "./CustomResolverManager";
+import { findEmbeddedPDF, findPDFLinks, isBlockedPage } from "./ArticlePage";
+import { BLOCKED_PAGE } from "./blockedPage";
 
 interface FetchState {
   cancelled: boolean;
@@ -50,6 +52,8 @@ interface HostStates {
   skipped: Set<string>;
   failures: Map<string, number>;
   lastRequest: Map<string, number>;
+  // Items whose publisher asks for human verification.
+  needsBrowser: Set<number>;
 }
 
 export class SciHubFetcher {
@@ -66,19 +70,6 @@ export class SciHubFetcher {
     "#pdf",
     "div.pdf iframe[src]",
     ".pdf iframe[src]",
-  ];
-
-  private static readonly blockedPageRegexes = [
-    /challenges\.cloudflare\.com\/turnstile/im,
-    /cf-turnstile/im,
-    /Verification\s*[-–]\s*Sci-Hub/im,
-    /Altcha/im,
-    /проверка на робота/im,
-    /DDoS-Guard/im,
-    /Just a moment\.\.\./im,
-    /Attention Required!.*Cloudflare/im,
-    /captcha/im,
-    /Access denied/im,
   ];
 
   private static readonly activeStates = new Set<FetchState>();
@@ -116,9 +107,7 @@ export class SciHubFetcher {
       for (const item of claimed) {
         if (
           skipIfExistPDF &&
-          (await item.getBestAttachments()).some(
-            (a) => a.isPDFAttachment() || (a as any).isEPUBAttachment?.(),
-          )
+          (await Utils.hasFullText(item))
         ) {
           withPDF++;
         } else {
@@ -151,6 +140,7 @@ export class SciHubFetcher {
       skipped: new Set(),
       failures: new Map(),
       lastRequest: new Map(),
+      needsBrowser: new Set(),
     };
     const problems: string[] = [];
     let attached = 0;
@@ -186,6 +176,7 @@ export class SciHubFetcher {
         });
         result =
           (await this.fetchOpenAccess(item, state)) ??
+          (await this.fetchFromArticle(item, hosts, state)) ??
           (await this.fetchFromSites(item, templates, hosts, state, (site) =>
             win.changeLine({
               text: getString("popwin-fetchprogress", {
@@ -209,6 +200,11 @@ export class SciHubFetcher {
       } finally {
         win.win.close = close;
         close();
+      }
+      if (!result.attached && hosts.needsBrowser.has(item.id)) {
+        result.reason = [getString("popwin-usebrowser"), result.reason]
+          .filter(Boolean)
+          .join(" ");
       }
       if (state.cancelled && !result.attached) {
         Utils.showPopWin(getString("popwin-cancelled"), itemTitle);
@@ -274,6 +270,107 @@ export class SciHubFetcher {
     }
   }
 
+  // Opens the article page and follows its PDF button; null if that fails.
+  private static async fetchFromArticle(
+    item: Zotero.Item,
+    hosts: HostStates,
+    state: FetchState,
+  ): Promise<FetchResult | null> {
+    const doi = (await Utils.extractDOIs(item))[0];
+    const start = doi
+      ? `https://doi.org/${encodeURI(doi).replace(/[?#]/g, encodeURIComponent)}`
+      : (item.getField("url") as string);
+    if (state.cancelled || !/^https?:\/\//i.test(start)) return null;
+    // One refusal is enough for all papers of a publisher in this batch.
+    const publisher = doi ? doi.split("/")[0] : new URL(start).host;
+    if (hosts.skipped.has(publisher)) {
+      hosts.needsBrowser.add(item.id);
+      return null;
+    }
+    const load = async (url: string) => {
+      await this.waitForTurn(new URL(url).host, hosts, state);
+      const xhr = await Zotero.HTTP.request("GET", url, {
+        responseType: "document",
+        timeout: 15000,
+        errorDelayMax: 0,
+        successCodes: false,
+        cancellerReceiver: (cancel: () => void) => {
+          state.cancelRequest = cancel;
+          if (state.cancelled) cancel();
+        },
+      });
+      state.cancelRequest = undefined;
+      return {
+        status: xhr.status,
+        doc: xhr.responseXML as Document | null,
+        url: (xhr.responseURL as string) || url,
+      };
+    };
+    const attach = async (url: URL, referrer: string) => {
+      await this.waitForTurn(url.host, hosts, state);
+      if (state.cancelled) return false;
+      return Utils.attachRemotePDF(url, item, state, referrer);
+    };
+    try {
+      const page = await load(start);
+      if (isBlockedPage(page.status, page.doc)) {
+        hosts.skipped.add(publisher);
+        hosts.needsBrowser.add(item.id);
+        return null;
+      }
+      if (page.status !== 200 || !page.doc) return null;
+      for (const link of findPDFLinks(page.doc, page.url)) {
+        if (state.cancelled) return null;
+        let attachment: Zotero.Item | false = false;
+        try {
+          attachment = await attach(link, page.url);
+        } catch (error) {
+          if (error instanceof AttachmentSaveError) throw error;
+          // Not a PDF: often a page that shows the PDF inside.
+          const viewer = await load(link.href);
+          if (isBlockedPage(viewer.status, viewer.doc)) {
+            hosts.needsBrowser.add(item.id);
+            return null;
+          }
+          const inner =
+            viewer.doc && findEmbeddedPDF(viewer.doc, viewer.url);
+          if (!inner || inner.href === link.href) continue;
+          try {
+            attachment = await attach(inner, viewer.url);
+          } catch (innerError) {
+            if (innerError instanceof AttachmentSaveError) throw innerError;
+            Zotero.debug(`[Sci-PDF] ${inner.href}: ${innerError}`);
+            continue;
+          }
+        }
+        if (attachment) return this.checked(attachment, item);
+      }
+    } catch (error) {
+      if (error instanceof AttachmentSaveError) {
+        return { title: "popwin-fetchfailed", reason: error.message };
+      }
+      if (!state.cancelled) Zotero.logError(error as Error);
+    } finally {
+      state.cancelRequest = undefined;
+    }
+    return null;
+  }
+
+  private static async checked(
+    attachment: Zotero.Item,
+    item: Zotero.Item,
+  ): Promise<FetchResult> {
+    if ((await Utils.matchesItem(attachment, item)) === false) {
+      return {
+        attached: true,
+        warning: true,
+        title: "popwin-mismatchtitle",
+        reason: getString("popwin-mismatch"),
+      };
+    }
+    return { attached: true, title: "popwin-fetchsuccess" };
+  }
+
   private static async fetchFromSites(
     item: Zotero.Item,
     templates: string[],
@@ -305,15 +402,7 @@ export class SciHubFetcher {
         const attachment = await this.fetchPDF(url, item, state);
         hosts.failures.delete(url.host);
         if (!attachment) break;
-        if ((await Utils.matchesItem(attachment, item)) === false) {
-          return {
-            attached: true,
-            warning: true,
-            title: "popwin-mismatchtitle",
-            reason: getString("popwin-mismatch"),
-          };
-        }
-        return { attached: true, title: "popwin-fetchsuccess" };
+        return this.checked(attachment, item);
       } catch (error) {
         if (state.cancelled) break;
         const message = (error as Error | null)?.message || String(error);
@@ -461,7 +550,7 @@ export class SciHubFetcher {
     let rawPDFUrl = this.getRawPDFUrl(doc, this.pdfSelectors);
     if (!rawPDFUrl) {
       // Tested before the generic iframe: a verification page has iframes too.
-      if (this.blockedPageRegexes.some((regex) => regex.test(html))) {
+      if (BLOCKED_PAGE.some((regex) => regex.test(html))) {
         throw new BlockedMirrorError(getString("popwin-verification"));
       }
       rawPDFUrl = this.getRawPDFUrl(doc, ["iframe[src]"]);

@@ -24,25 +24,53 @@ export class Utils {
     return [];
   }
 
+  static async hasFullText(item: Zotero.Item): Promise<boolean> {
+    return (await item.getBestAttachments()).some(
+      (a) => a.isPDFAttachment() || (a as any).isEPUBAttachment?.(),
+    );
+  }
+
+  static fileBaseName(item: Zotero.Item, title: string) {
+    // zotero-types still has the old signature (item, formatString).
+    return Zotero.Attachments.getFileBaseNameFromItem(item, {
+      attachmentTitle: title,
+    } as unknown as string);
+  }
+
+  // Text of the first pages; empty if it cannot be read.
+  static async textOfFile(path: string): Promise<string> {
+    try {
+      const buf = new Uint8Array(await IOUtils.read(path)).buffer;
+      const worker = (Zotero as any).PDFWorker;
+      const { text } = await worker._query(
+        "pdf.getFulltext",
+        { buf, maxPages: 2 },
+        [buf],
+      );
+      return text || "";
+    } catch (error) {
+      Zotero.logError(error as Error);
+      return "";
+    }
+  }
+
   // Returns the attachment (false: cancelled during the download).
   static async attachRemotePDF(
     pdfURL: URL,
     item: Zotero.Item,
     state: { cancelled: boolean },
+    referrer?: string,
   ): Promise<Zotero.Item | false> {
     // As Zotero does: a short title, the metadata go into the file name.
     const title = Zotero.getString("attachment.fullText");
-    // zotero-types still has the old signature (item, formatString).
-    const baseName = Zotero.Attachments.getFileBaseNameFromItem(item, {
-      attachmentTitle: title,
-    } as unknown as string);
-    const filename = `${baseName || "document"}.pdf`;
+    const filename = `${this.fileBaseName(item, title) || "document"}.pdf`;
     const directory = await Zotero.Attachments.createTemporaryStorageDirectory();
     try {
       const file = directory.clone();
       file.append(filename);
       // importFromURL() would keep retrying a failing server for up to an hour.
       await Zotero.Attachments.downloadFile(pdfURL.href, file.path, {
+        referrer,
         enforceFileType: true,
         shouldDisplayCaptcha: true,
         errorDelayMax: 0,

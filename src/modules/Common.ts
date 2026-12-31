@@ -1,12 +1,18 @@
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
+import { BrowserAssist } from "./BrowserAssist";
 import { SciHubFetcher } from "./SciHubFetcher";
 
 export class Common {
   private static readonly itemMenuID = "scipdf-itemmenu-scihub-fetch";
-  private static readonly legacyMenuID = "zotero-itemmenu-scihub-fetch";
-
   private static readonly legacyCleanups = new Map<Window, () => void>();
+  private static readonly commands: {
+    label: "menuitem-fetch" | "menuitem-browser";
+    run: (items: Zotero.Item[]) => Promise<void>;
+  }[] = [
+    { label: "menuitem-fetch", run: (items) => SciHubFetcher.updateItems(items) },
+    { label: "menuitem-browser", run: (items) => BrowserAssist.start(items) },
+  ];
 
   static async registerPrefs() {
     const prefOptions = {
@@ -31,29 +37,24 @@ export class Common {
         menuID: this.itemMenuID,
         pluginID: config.addonID,
         target: "main/library/item",
-        menus: [
-          {
-            menuType: "menuitem",
-            icon: menuIcon,
-            onShowing: (_event, context) => {
-              context.menuElem.setAttribute(
-                "label",
-                getString("menuitem-fetch"),
-              );
-              context.setIcon(menuIcon);
-              const items =
-                context.items ??
-                Zotero.getActiveZoteroPane().getSelectedItems();
-              context.setVisible(items.some((item) => item.isRegularItem()));
-            },
-            onCommand: (_event, context) => {
-              const items =
-                context.items ??
-                Zotero.getActiveZoteroPane().getSelectedItems();
-              SciHubFetcher.updateItems(items).catch((e) => Zotero.logError(e));
-            },
+        menus: this.commands.map(({ label, run }) => ({
+          menuType: "menuitem" as const,
+          icon: menuIcon,
+          onShowing: (_event: Event, context: any) => {
+            context.menuElem.setAttribute("label", getString(label));
+            context.setIcon(menuIcon);
+            const items =
+              context.items ?? Zotero.getActiveZoteroPane().getSelectedItems();
+            context.setVisible(
+              items.some((item: Zotero.Item) => item.isRegularItem()),
+            );
           },
-        ],
+          onCommand: (_event: Event, context: any) => {
+            const items =
+              context.items ?? Zotero.getActiveZoteroPane().getSelectedItems();
+            run(items).catch((e) => Zotero.logError(e));
+          },
+        })),
       });
       if (registeredMenuID) {
         addon.data.registeredMenuIDs.push(registeredMenuID);
@@ -64,28 +65,29 @@ export class Common {
     // Zotero 7 has no MenuManager.
     const doc = win.document;
     const menu = doc.getElementById("zotero-itemmenu");
-    if (!menu || doc.getElementById(this.legacyMenuID)) return;
-    const menuitem = doc.createXULElement("menuitem") as XUL.MenuItem;
-    menuitem.id = this.legacyMenuID;
-    menuitem.setAttribute("class", "menuitem-iconic");
-    menuitem.setAttribute("label", getString("menuitem-fetch"));
-    menuitem.setAttribute("image", menuIcon);
-    menuitem.addEventListener("command", () => {
-      SciHubFetcher.updateItems(win.ZoteroPane.getSelectedItems()).catch((e) =>
-        Zotero.logError(e),
-      );
+    if (!menu || this.legacyCleanups.has(win)) return;
+    const menuitems = this.commands.map(({ label, run }) => {
+      const menuitem = doc.createXULElement("menuitem") as XUL.MenuItem;
+      menuitem.setAttribute("class", "menuitem-iconic");
+      menuitem.setAttribute("label", getString(label));
+      menuitem.setAttribute("image", menuIcon);
+      menuitem.addEventListener("command", () => {
+        run(win.ZoteroPane.getSelectedItems()).catch((e) => Zotero.logError(e));
+      });
+      menu.appendChild(menuitem);
+      return menuitem;
     });
-    menu.appendChild(menuitem);
     const onShowing = (event: Event) => {
       if (event.target !== menu) return;
-      menuitem.hidden = !win.ZoteroPane.getSelectedItems().some((item) =>
+      const visible = win.ZoteroPane.getSelectedItems().some((item) =>
         item.isRegularItem(),
       );
+      for (const menuitem of menuitems) menuitem.hidden = !visible;
     };
     menu.addEventListener("popupshowing", onShowing);
     this.legacyCleanups.set(win, () => {
       menu.removeEventListener("popupshowing", onShowing);
-      menuitem.remove();
+      for (const menuitem of menuitems) menuitem.remove();
     });
   }
 

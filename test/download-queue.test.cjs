@@ -59,11 +59,16 @@ test("missing DOI still falls back to URL and preserves complete letter suffixes
   assert.deepEqual(Array.from(await Utils.extractDOIs(entry)), [doi]);
 });
 const resolver = load("../src/modules/CustomResolver.ts");
+const blockedPage = load("../src/modules/blockedPage.ts");
+const articlePage = load("../src/modules/ArticlePage.ts", {
+  "./blockedPage": blockedPage,
+});
 function harness(
   request,
-  { urls, attach, library, openAccess, matches = true, prefs = {} } = {},
+  { urls, attach, library, openAccess, article, matches = true, prefs = {} } = {},
 ) {
   const summaries = [],
+    articles = [],
     methods = [],
     delays = [],
     windows = [],
@@ -73,6 +78,7 @@ function harness(
     ...Utils,
     extractDOIs: Utils.extractDOIs,
     matchesItem: async () => matches,
+    hasFullText: Utils.hasFullText,
     attachRemotePDF: async (url, it, state) => {
       imports.push(url.href);
       return attach ? attach(state) : true;
@@ -119,6 +125,8 @@ function harness(
       "../../package.json": { config: { addonName: "Sci-PDF" } },
       "../utils/utils": { Utils: ui, AttachmentSaveError },
       "./CustomResolver": resolver,
+      "./ArticlePage": articlePage,
+      "./blockedPage": blockedPage,
       "./CustomResolverManager": {
         CustomResolverManager: {
           shared: {
@@ -145,6 +153,11 @@ function harness(
         },
         HTTP: {
           request: async (method, url, options) => {
+            // The article page; the tests below are about the sites.
+            if (url.startsWith("https://doi.org/")) {
+              articles.push(url);
+              return article ? article(url) : page(404);
+            }
             calls.push({ url, options });
             return request({ url, options, windows, calls });
           },
@@ -161,6 +174,7 @@ function harness(
     run: (items, skip = false) => SciHubFetcher.updateItems(items, skip),
     fetcher: SciHubFetcher,
     summaries,
+    articles,
     methods,
     delays,
     windows,
@@ -501,4 +515,76 @@ test("matching the PDF text with the item", () => {
   assert.equal(match("short", title), null);
   assert.equal(match(filler, "On GaN"), null);
   assert.equal(match(filler, "键合界面热导的分子动力学研究 InP Si 界面"), null);
+});
+
+// Just enough of a document for the link rules.
+const element = (attributes, textContent = "", section = "") => ({
+  textContent,
+  getAttribute: (name) => attributes[name] ?? null,
+  closest: () => (section ? {} : null),
+});
+const documentWith = (elements, html = "") => ({
+  documentElement: { innerHTML: html },
+  querySelector: (s) =>
+    s.startsWith("meta") ? (elements.meta?.[0] ?? null) : null,
+  querySelectorAll: (s) =>
+    s.startsWith("meta")
+      ? (elements.meta ?? [])
+      : s === "a[href]"
+        ? (elements.a ?? [])
+        : s === "iframe[src]"
+          ? (elements.iframe ?? [])
+          : [],
+});
+const hrefs = (urls) => Array.from(urls, (u) => u.href);
+test("PDF button: publisher tag first, no supplements or cited papers", () => {
+  const doc = documentWith({
+    meta: [element({ content: "/content/1.pdf" })],
+    a: [
+      element({ href: "/suppl/1.pdf" }, "PDF"),
+      element({ href: "https://other.org/2.pdf" }, "PDF", "references"),
+      element({ href: "/view/1" }, "Download PDF"),
+      element({ href: "/about" }, "About"),
+      element({ href: "javascript:void(0)" }, "PDF"),
+    ],
+  });
+  assert.deepEqual(
+    hrefs(articlePage.findPDFLinks(doc, "https://j.org/article/1")),
+    ["https://j.org/content/1.pdf", "https://j.org/view/1"],
+  );
+});
+test("PDF shown inside the opened page, also through a viewer address", () => {
+  const inner = (src) =>
+    articlePage.findEmbeddedPDF(
+      documentWith({ iframe: [element({ src })] }),
+      "https://j.org/view/1",
+    )?.href;
+  assert.equal(inner("/files/1.pdf"), "https://j.org/files/1.pdf");
+  assert.equal(inner("/v.html?file=%2Ff%2F1.pdf"), "https://j.org/f/1.pdf");
+  assert.equal(inner("https://ads.org/x"), undefined);
+});
+test("the article page is followed before the sites are asked", async () => {
+  const h = harness(() => page(200, true), {
+    article: (url) => ({
+      status: 200,
+      responseURL: "https://j.org/article/1",
+      responseXML: documentWith({ meta: [element({ content: "/1.pdf" })] }),
+    }),
+  });
+  await h.run([item()]);
+  assert.deepEqual(h.imports, ["https://j.org/1.pdf"]);
+  assert.equal(h.calls.length, 0);
+});
+test("verification at the publisher: asked once per publisher, browser suggested", async () => {
+  const h = harness(() => page(200), {
+    article: () => ({
+      status: 403,
+      responseXML: documentWith({}, "<title>Just a moment...</title>"),
+    }),
+  });
+  await h.run([item(), item(), item("10.1021/x1")]);
+  assert.equal(h.articles.length, 2);
+  assert.equal(h.imports.length, 0);
+  const results = h.windows.filter((w) => /usebrowser/.test(w.lineText));
+  assert.equal(results.length, 3);
 });
