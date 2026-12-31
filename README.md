@@ -36,6 +36,10 @@ ACS, ScienceDirect and AIP answered Zotero with a verification page when tested 
 2. Save each PDF in the browser to the folder shown, normally Downloads.
 3. The plugin reads the first two pages of new PDFs in that folder and attaches a copy to the item whose DOI or title matches. Files that match no waiting item are left alone. The saved file stays where it is.
 
+**Verify once:** of each publisher one paper opens first. Pass the verification there and save the PDF; the others then open by themselves. Your browser remembers the verification, and the publisher decides for how long, so it will come back from time to time. The plugin stores no cookies. It only remembers which publishers asked (DOI prefix and date, 30 days) and takes them straight to the browser after Fetch PDF. The list can be cleared in the settings.
+
+**Without saving by hand:** in Chrome (Settings > Privacy and security > Site settings > Additional content settings > PDF documents), Edge or Firefox, set PDFs to be downloaded and not opened. On macOS you can enter the browser to use in the plugin's settings, for example `Google Chrome`. Safari has no such setting.
+
 It waits up to 15 minutes; click the popup to stop. macOS may ask whether Zotero may access the folder.
 
 ## Library access
@@ -61,6 +65,7 @@ It waits up to 15 minutes; click the popup to stop. macOS may ask whether Zotero
 
 Includes the upstream code up to 8.1.2.
 
+- 8.4.0: verification once per publisher, then the other papers open by themselves; Fetch PDF continues in the browser; choice of browser on macOS. Fixes attaching saved PDFs, which failed in 8.3.0 if Zotero had not read a PDF since it was started.
 - 8.3.0: follows the PDF button of article pages, also when the PDF is shown inside the page that opens; Open PDF in Browser and Attach for publishers with human verification.
 - 8.2.0: open access first; a real switch for Zotero's own use of the sites; a warning for possible wrong papers; a summary after a batch; at least 1 s between requests to a site, unreachable sites are dropped; larger settings field; short attachment titles as in Zotero; script loading as Zotero 11 asks for; LICENSE and NOTICE in the XPI.
 - 8.1.5: `zotero-plugin-toolkit` removed. It tries to register `zotero://plugin`, which installs a plugin from any URL without asking, and `zotero://ztoolkit-debug`, which runs code from a link after a prompt or password check. Zotero 10.0.11 blocks both itself; earlier versions may not.

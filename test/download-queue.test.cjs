@@ -60,6 +60,17 @@ test("missing DOI still falls back to URL and preserves complete letter suffixes
 });
 const resolver = load("../src/modules/CustomResolver.ts");
 const blockedPage = load("../src/modules/blockedPage.ts");
+const records = (prefs, now) =>
+  load(
+    "../src/modules/PublisherRecords.ts",
+    {
+      "../utils/prefs": {
+        getPref: (key) => prefs[key],
+        setPref: (key, value) => (prefs[key] = value),
+      },
+    },
+    now ? { Date: { now } } : {},
+  ).PublisherRecords;
 const articlePage = load("../src/modules/ArticlePage.ts", {
   "./blockedPage": blockedPage,
 });
@@ -67,7 +78,8 @@ function harness(
   request,
   { urls, attach, library, openAccess, article, matches = true, prefs = {} } = {},
 ) {
-  const summaries = [],
+  const browser = [],
+    summaries = [],
     articles = [],
     methods = [],
     delays = [],
@@ -125,6 +137,12 @@ function harness(
       "../../package.json": { config: { addonName: "Sci-PDF" } },
       "../utils/utils": { Utils: ui, AttachmentSaveError },
       "./CustomResolver": resolver,
+      "./BrowserAssist": {
+        BrowserAssist: { start: async (items) => browser.push(items.length) },
+      },
+      "./PublisherRecords": {
+        PublisherRecords: records(prefs),
+      },
       "./ArticlePage": articlePage,
       "./blockedPage": blockedPage,
       "./CustomResolverManager": {
@@ -174,6 +192,7 @@ function harness(
     run: (items, skip = false) => SciHubFetcher.updateItems(items, skip),
     fetcher: SciHubFetcher,
     summaries,
+    browser,
     articles,
     methods,
     delays,
@@ -587,4 +606,77 @@ test("verification at the publisher: asked once per publisher, browser suggested
   assert.equal(h.imports.length, 0);
   const results = h.windows.filter((w) => /usebrowser/.test(w.lineText));
   assert.equal(results.length, 3);
+  assert.deepEqual(h.browser, [3]);
+});
+
+test("publishers that ask for verification are remembered and not asked again", async () => {
+  const prefs = {};
+  const options = {
+    prefs,
+    article: () => ({ status: 403, responseXML: documentWith({}) }),
+  };
+  const first = harness(() => page(200), options);
+  await first.run([item("10.1021/x1")]);
+  assert.equal(first.articles.length, 1);
+  const second = harness(() => page(200), {
+    ...options,
+    prefs: { ...prefs, continueInBrowser: false },
+  });
+  await second.run([item("10.1021/x2")]);
+  assert.equal(second.articles.length, 0);
+  assert.match(second.windows.at(-1).lineText, /usebrowser/);
+  assert.deepEqual(second.browser, []);
+});
+test("publisher records: dates only, they expire and can be cleared", () => {
+  const prefs = {};
+  let now = 1e12;
+  const r = records(prefs, () => now);
+  assert.equal(r.keyOf("10.1021/x", ""), "10.1021");
+  assert.equal(r.keyOf(undefined, "https://j.org/a"), "j.org");
+  assert.equal(r.keyOf(undefined, "nonsense"), "");
+  r.mark("10.1021", "asks");
+  r.mark("10.1021", "verified");
+  assert.deepEqual(JSON.parse(prefs.publishers), {
+    10.1021: { asks: now, verified: now },
+  });
+  assert.equal(r.recentlyVerified("10.1021"), true);
+  now += 31 * 60 * 1000;
+  assert.equal(r.recentlyVerified("10.1021"), false);
+  assert.equal(r.asksForVerification("10.1021"), true);
+  now += 30 * 24 * 60 * 60 * 1000;
+  assert.equal(r.asksForVerification("10.1021"), false);
+  r.mark("10.1063", "asks");
+  assert.deepEqual(Array.from(r.list()), ["10.1063"]);
+  assert.equal(prefs.publishers.includes("10.1021"), false);
+  r.clear();
+  assert.equal(r.list().length, 0);
+  prefs.publishers = "{bad";
+  assert.equal(r.asksForVerification("10.1063"), false);
+});
+
+test("reading a file starts Zotero's PDF worker first; errors give no text", async () => {
+  let started = false;
+  const worker = {
+    _enqueue: async (fn) => ((started = true), fn()),
+    _query: async (action, data) => {
+      assert.equal(started, true);
+      return { text: `${action} ${data.maxPages}` };
+    },
+  };
+  const { Utils: U } = load(
+    "../src/utils/utils.ts",
+    { "./identifierPatterns": identifiers, "./popup": {} },
+    {
+      Uint8Array,
+      IOUtils: {
+        read: async (path) => {
+          if (path === "/missing") throw new Error("missing");
+          return new Uint8Array(4);
+        },
+      },
+      Zotero: { PDFWorker: worker, logError() {} },
+    },
+  );
+  assert.equal(await U.textOfFile("/a.pdf"), "pdf.getFulltext 2");
+  assert.equal(await U.textOfFile("/missing"), "");
 });

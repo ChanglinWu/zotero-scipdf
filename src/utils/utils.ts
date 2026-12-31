@@ -42,10 +42,9 @@ export class Utils {
     try {
       const buf = new Uint8Array(await IOUtils.read(path)).buffer;
       const worker = (Zotero as any).PDFWorker;
-      const { text } = await worker._query(
-        "pdf.getFulltext",
-        { buf, maxPages: 2 },
-        [buf],
+      // _enqueue() starts the worker if nothing has used it yet.
+      const { text } = await worker._enqueue(() =>
+        worker._query("pdf.getFulltext", { buf, maxPages: 2 }, [buf]),
       );
       return text || "";
     } catch (error) {

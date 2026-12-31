@@ -1,5 +1,6 @@
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
+import { PublisherRecords } from "./PublisherRecords";
 import { getPref, setPref } from "../utils/prefs";
 import { Popup } from "../utils/popup";
 import { Utils } from "../utils/utils";
@@ -7,29 +8,43 @@ import { Utils } from "../utils/utils";
 const MAX_ITEMS = 10;
 const TIMEOUT = 15 * 60 * 1000;
 
+interface Wanted {
+  item: Zotero.Item;
+  doi?: string;
+  publisher: string;
+}
+
 /**
  * For publishers that ask for human verification: opens the PDF in the user's
  * own browser and attaches it once the user has saved it.
+ * Of each publisher one paper is opened first; the others follow when its PDF
+ * has arrived, so the user passes the verification once.
  */
 export class BrowserAssist {
-  private static readonly waiting = new Map<number, Zotero.Item>();
+  private static readonly waiting = new Map<number, Wanted>();
+  // Held back until the first PDF of the same publisher has arrived.
+  private static readonly held = new Map<string, Wanted[]>();
+  private static opening: Promise<void> = Promise.resolve();
   private static running = false;
   private static cancelled = false;
 
   static cancel() {
     this.cancelled = true;
     this.waiting.clear();
+    this.held.clear();
   }
 
   static async start(items: Zotero.Item[]) {
-    const wanted: { item: Zotero.Item; doi?: string }[] = [];
+    const wanted: Wanted[] = [];
     for (const item of items) {
       if (!item.isRegularItem() || this.waiting.has(item.id)) continue;
       const library = Zotero.Libraries.get(item.libraryID);
       if (!library || !library.editable || !library.filesEditable) continue;
       if (await Utils.hasFullText(item)) continue;
       const doi = (await Utils.extractDOIs(item))[0];
-      if (doi || item.getField("url")) wanted.push({ item, doi });
+      const url = item.getField("url") as string;
+      const publisher = PublisherRecords.keyOf(doi, url);
+      if (publisher) wanted.push({ item, doi, publisher });
     }
     if (!wanted.length) {
       Utils.showPopWin(config.addonName, getString("popwin-browsernone"));
@@ -53,14 +68,61 @@ export class BrowserAssist {
       return;
     }
     this.cancelled = false;
-    for (const { item } of chosen) this.waiting.set(item.id, item);
-    const watching = this.running ? null : this.watch(folder, known);
-    for (const { item, doi } of chosen) {
-      if (this.cancelled) break;
-      Zotero.launchURL(await this.pageToOpen(item, doi));
-      await Zotero.Promise.delay(1000);
+    const now: Wanted[] = [];
+    for (const entry of chosen) {
+      const { publisher } = entry;
+      const first = ![...this.waiting.values()].some(
+        (other) => other.publisher === publisher,
+      );
+      this.waiting.set(entry.item.id, entry);
+      if (first || PublisherRecords.recentlyVerified(publisher)) {
+        now.push(entry);
+      } else {
+        this.held.set(publisher, [...(this.held.get(publisher) ?? []), entry]);
+      }
     }
+    const watching = this.running ? null : this.watch(folder, known);
+    this.open(now);
     await watching;
+  }
+
+  // One after another, a few seconds apart.
+  private static open(entries: Wanted[]) {
+    this.opening = this.opening.then(async () => {
+      for (const { item, doi } of entries) {
+        if (!this.waiting.has(item.id)) continue;
+        try {
+          this.launch(await this.pageToOpen(item, doi));
+        } catch (error) {
+          Zotero.logError(error as Error);
+        }
+        await Zotero.Promise.delay(3000);
+      }
+    });
+  }
+
+  private static launch(url: string) {
+    if (!/^https?:\/\//i.test(url)) return;
+    const browser = getPref("assistBrowser")?.trim();
+    if (!browser || !Zotero.isMac) {
+      Zotero.launchURL(url);
+      return;
+    }
+    (Zotero.Utilities.Internal as any)
+      .exec("/usr/bin/open", ["-a", browser, url])
+      .then((result: unknown) => {
+        if (result !== true) throw result;
+      })
+      .catch((error: Error) => {
+        Zotero.logError(error);
+        Utils.showPopWin(
+          config.addonName,
+          getString("popwin-browsernotfound", { args: { browser } }),
+          "fail",
+          8000,
+        );
+        Zotero.launchURL(url);
+      });
   }
 
   /** The PDF itself if Zotero's open-access service knows it, else the article. */
@@ -165,14 +227,17 @@ export class BrowserAssist {
     } finally {
       this.running = false;
       this.waiting.clear();
+      this.held.clear();
       popup.win.close = close;
       close();
     }
   }
 
   private static waitingText() {
-    return getString("popwin-browserwaiting", {
-      args: { count: this.waiting.size },
+    let held = 0;
+    for (const entries of this.held.values()) held += entries.length;
+    return getString(held ? "popwin-browserheld" : "popwin-browserwaiting", {
+      args: { count: this.waiting.size, held },
     });
   }
 
@@ -180,11 +245,11 @@ export class BrowserAssist {
   private static async addFile(path: string) {
     const name = PathUtils.filename(path);
     const text = await Utils.textOfFile(path);
-    const matches: Zotero.Item[] = [];
-    for (const item of this.waiting.values()) {
-      const doi = (await Utils.extractDOIs(item))[0];
+    const matches: Wanted[] = [];
+    for (const entry of this.waiting.values()) {
+      const { item, doi } = entry;
       const title = item.getField("title") as string;
-      if (Utils.textMatchesItem(text, title, doi) === true) matches.push(item);
+      if (Utils.textMatchesItem(text, title, doi) === true) matches.push(entry);
     }
     if (this.cancelled) return;
     if (matches.length !== 1) {
@@ -196,8 +261,12 @@ export class BrowserAssist {
       );
       return;
     }
-    const [item] = matches;
+    const [{ item, publisher }] = matches;
     this.waiting.delete(item.id);
+    // It got through: the browser is verified, open the others.
+    PublisherRecords.mark(publisher, "verified");
+    this.open(this.held.get(publisher) ?? []);
+    this.held.delete(publisher);
     try {
       if (await Utils.hasFullText(item)) return;
       const title = Zotero.getString("attachment.fullText");

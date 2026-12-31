@@ -12,6 +12,9 @@ declare namespace _ZoteroTypes {
       "publisherFirst": boolean;
       "assistConfirmed": boolean;
       "watchFolder": string;
+      "assistBrowser": string;
+      "continueInBrowser": boolean;
+      "publishers": string;
     };
   }
 }

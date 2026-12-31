@@ -3,6 +3,7 @@ import { getString } from "../utils/locale";
 import { getPref, setPref } from "../utils/prefs";
 import { Utils } from "../utils/utils";
 import { isValidResolverURL, sciHubCustomResolver } from "./CustomResolver";
+import { PublisherRecords } from "./PublisherRecords";
 import { CustomResolverManager } from "./CustomResolverManager";
 
 export async function registerPrefsScripts(_window: Window) {
@@ -46,6 +47,28 @@ export async function registerPrefsScripts(_window: Window) {
     }
     urlInput.value = setedURLs.join('\n');
   }
+  const byId = (id: string) =>
+    _window.document.querySelector(`#zotero-prefpane-${config.addonRef}-${id}`);
+  const continueCheckbox = byId("continueInBrowser") as XUL.Checkbox;
+  const browserInput = byId("assistBrowser") as HTMLInputElement;
+  const publishers = byId("publishers") as HTMLElement;
+  const showPublishers = () => {
+    publishers.textContent = PublisherRecords.list().join(", ") || "–";
+  };
+  continueCheckbox.checked = getPref("continueInBrowser") !== false;
+  browserInput.value = getPref("assistBrowser") || "";
+  (byId("browserRow") as HTMLElement).hidden = !Zotero.isMac;
+  showPublishers();
+  continueCheckbox.addEventListener("command", () => {
+    setPref("continueInBrowser", continueCheckbox.checked);
+  });
+  browserInput.addEventListener("change", () => {
+    setPref("assistBrowser", browserInput.value.trim());
+  });
+  byId("clearPublishers")!.addEventListener("click", () => {
+    PublisherRecords.clear();
+    showPublishers();
+  });
   useInZoteroCheckbox.addEventListener("command", () => {
     CustomResolverManager.shared.useInZotero = useInZoteroCheckbox.checked;
     autoDownloadCheckbox.disabled = !useInZoteroCheckbox.checked;

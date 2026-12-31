@@ -4,7 +4,9 @@ import { getPref } from "../utils/prefs";
 import { config } from "../../package.json";
 import { AttachmentSaveError, Utils } from "../utils/utils";
 import { isValidResolverURL } from "./CustomResolver";
+import { BrowserAssist } from "./BrowserAssist";
 import { CustomResolverManager } from "./CustomResolverManager";
+import { PublisherRecords } from "./PublisherRecords";
 import { findEmbeddedPDF, findPDFLinks, isBlockedPage } from "./ArticlePage";
 import { BLOCKED_PAGE } from "./blockedPage";
 
@@ -89,6 +91,7 @@ export class SciHubFetcher {
   ) {
     const state: FetchState = { cancelled: false };
     const claimed: Zotero.Item[] = [];
+    let browser: Zotero.Item[] = [];
     this.activeStates.add(state);
     try {
       let withPDF = 0;
@@ -126,14 +129,25 @@ export class SciHubFetcher {
           );
         }
       }
-      if (pending.length) await this.fetchItems(pending, state);
+      if (pending.length) browser = await this.fetchItems(pending, state);
     } finally {
       this.activeStates.delete(state);
       for (const item of claimed) this.activeItemIDs.delete(item.id);
     }
+    if (
+      browser.length &&
+      !state.cancelled &&
+      getPref("continueInBrowser") !== false
+    ) {
+      await BrowserAssist.start(browser);
+    }
   }
 
-  private static async fetchItems(filtered: Zotero.Item[], state: FetchState) {
+  // Returns the items left whose publisher asks for human verification.
+  private static async fetchItems(
+    filtered: Zotero.Item[],
+    state: FetchState,
+  ): Promise<Zotero.Item[]> {
     const templates = this.urlTemplates;
     const hosts: HostStates = {
       // Throttled, blocked or unreachable: not asked again in this batch.
@@ -143,6 +157,7 @@ export class SciHubFetcher {
       needsBrowser: new Set(),
     };
     const problems: string[] = [];
+    const forBrowser: Zotero.Item[] = [];
     let attached = 0;
     let failed = 0;
     for (const [itemIndex, item] of filtered.entries()) {
@@ -202,6 +217,7 @@ export class SciHubFetcher {
         close();
       }
       if (!result.attached && hosts.needsBrowser.has(item.id)) {
+        forBrowser.push(item);
         result.reason = [getString("popwin-usebrowser"), result.reason]
           .filter(Boolean)
           .join(" ");
@@ -237,6 +253,7 @@ export class SciHubFetcher {
       for (const line of problems.slice(0, 10)) summary.addDescription(line);
       if (problems.length > 10) summary.addDescription("…");
     }
+    return forBrowser;
   }
 
   // Zotero's own lookup; null if it found nothing.
@@ -282,8 +299,11 @@ export class SciHubFetcher {
       : (item.getField("url") as string);
     if (state.cancelled || !/^https?:\/\//i.test(start)) return null;
     // One refusal is enough for all papers of a publisher in this batch.
-    const publisher = doi ? doi.split("/")[0] : new URL(start).host;
-    if (hosts.skipped.has(publisher)) {
+    const publisher = PublisherRecords.keyOf(doi, start);
+    if (
+      hosts.skipped.has(publisher) ||
+      PublisherRecords.asksForVerification(publisher)
+    ) {
       hosts.needsBrowser.add(item.id);
       return null;
     }
@@ -315,6 +335,7 @@ export class SciHubFetcher {
       const page = await load(start);
       if (isBlockedPage(page.status, page.doc)) {
         hosts.skipped.add(publisher);
+        PublisherRecords.mark(publisher, "asks");
         hosts.needsBrowser.add(item.id);
         return null;
       }
@@ -329,6 +350,7 @@ export class SciHubFetcher {
           // Not a PDF: often a page that shows the PDF inside.
           const viewer = await load(link.href);
           if (isBlockedPage(viewer.status, viewer.doc)) {
+            PublisherRecords.mark(publisher, "asks");
             hosts.needsBrowser.add(item.id);
             return null;
           }

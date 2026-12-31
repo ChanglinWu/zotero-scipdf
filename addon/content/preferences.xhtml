@@ -16,6 +16,22 @@
     <html:p data-l10n-id="pref-url-hint"></html:p>
     <html:p data-l10n-id="pref-privacy"></html:p>
   </groupbox>
+  <groupbox>
+    <label>
+      <html:h2 data-l10n-id="pref-verification-title"></html:h2>
+    </label>
+    <checkbox id="zotero-prefpane-__addonRef__-continueInBrowser" data-l10n-id="pref-continueInBrowser" />
+    <html:div id="zotero-prefpane-__addonRef__-browserRow">
+      <html:label for="zotero-prefpane-__addonRef__-assistBrowser" data-l10n-id="pref-assistBrowser"></html:label>
+      <html:input type="text" id="zotero-prefpane-__addonRef__-assistBrowser" placeholder="Google Chrome"></html:input>
+    </html:div>
+    <html:p data-l10n-id="pref-verification-hint"></html:p>
+    <html:div>
+      <html:span data-l10n-id="pref-publishers"></html:span>
+      <html:span id="zotero-prefpane-__addonRef__-publishers"></html:span>
+      <html:button id="zotero-prefpane-__addonRef__-clearPublishers" data-l10n-id="pref-clearPublishers"></html:button>
+    </html:div>
+  </groupbox>
 </vbox>
 <vbox>
   <html:label data-l10n-id="pref-help" data-l10n-args='{"name": "__addonName__","version":"__buildVersion__"}'>

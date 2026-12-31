@@ -117,6 +117,7 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
         getPref: (key) => saved2[key],
         setPref: (key, value) => (saved2[key] = value),
       },
+      "./PublisherRecords": { PublisherRecords: { list: () => [], clear() {} } },
       "./CustomResolver": resolver,
       "./CustomResolverManager": {
         CustomResolverManager: { shared: m.shared },
@@ -124,6 +125,7 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
     },
     {
       addon: { data: {} },
+      Zotero: { isMac: true },
     },
   );
   const element = (name) => ({
@@ -135,6 +137,7 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
   const input = element("input");
   const use = element("use");
   const publisher = element("publisher");
+  const others = {};
   await registerPrefsScripts({
     document: {
       querySelector: (s) =>
@@ -144,7 +147,9 @@ test("settings pane: separators are fine, a URL without scheme is refused", asyn
             ? use
             : s.includes("publisher")
               ? publisher
-              : input,
+              : s.includes("scihubUrl")
+                ? input
+                : (others[s] ??= element(s)),
     },
   });
   input.value = "https://a.example/; https://b.example;";
